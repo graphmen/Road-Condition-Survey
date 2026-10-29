@@ -17,6 +17,7 @@ import {
   provisionableRoles,
   type StoredUser,
 } from "@/lib/auth/usersStore";
+import { appendAuditLog } from "@/lib/auth/auditLog";
 
 function scopeUsersForCaller(allUsers: StoredUser[], caller: UserProfile): UserProfile[] {
   let scoped = allUsers.map(stripSecrets);
@@ -109,10 +110,20 @@ export async function POST(request: Request) {
       must_change_password: true,
       is_super_admin: false,
       password_hash: hashPassword(tempPassword),
+      created_at: new Date().toISOString(),
     };
 
     allUsers.push(newUser);
     writeUsersStore(allUsers);
+
+    appendAuditLog({
+      user_id: auth.user.id,
+      user_role: auth.user.role,
+      action: "USER_CREATED",
+      target_id: newUser.id,
+      target_table: "users",
+      details: { role: newUser.role },
+    });
 
     return NextResponse.json({
       success: true,

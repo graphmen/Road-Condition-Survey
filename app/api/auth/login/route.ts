@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import {
   findUserByEmailOrUsername,
   stripSecrets,
+  updateUserById,
 } from "@/lib/auth/usersStore";
 import { verifyPassword } from "@/lib/auth/password";
 import { createSessionToken } from "@/lib/auth/session";
@@ -41,7 +42,9 @@ export async function POST(req: Request) {
       );
     }
 
-    const cleanUser = stripSecrets(foundUser);
+    const cleanUser = stripSecrets(
+      updateUserById(foundUser.id, { last_login_at: new Date().toISOString() }) ?? foundUser
+    );
     const token = createSessionToken(cleanUser.id);
 
     return NextResponse.json({

@@ -2,9 +2,16 @@ import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 
 function corsHeaders(origin: string | null) {
+  const allowAll = process.env["CORS_ALLOW_ALL"] === "true";
+  const extraOrigins = (process.env["CORS_ALLOWED_ORIGINS"] || "")
+    .split(",")
+    .map((value) => value.trim())
+    .filter(Boolean);
   const allowed =
     origin &&
-    (origin.includes("localhost") ||
+    (allowAll ||
+      extraOrigins.includes(origin) ||
+      origin.includes("localhost") ||
       origin.includes("127.0.0.1") ||
       origin.endsWith(".vercel.app"));
   if (!allowed || !origin) return {};

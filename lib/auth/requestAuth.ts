@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
-import { verifySessionToken } from "./session";
+import { readSessionToken } from "./session";
 import { findUserById, stripSecrets, type StoredUser } from "./usersStore";
-import type { UserProfile } from "@/components/helpers";
+import { canAccessWebDashboard, type UserProfile } from "@/components/helpers";
 
 export function getBearerToken(request: Request): string | null {
   const auth = request.headers.get("authorization") || request.headers.get("Authorization");
@@ -14,11 +14,13 @@ export function authenticateRequest(request: Request): {
   user: UserProfile;
   stored: StoredUser;
 } | null {
-  const token = getBearerToken(request);
-  const userId = verifySessionToken(token);
-  if (!userId) return null;
-  const stored = findUserById(userId);
+  const session = readSessionToken(getBearerToken(request));
+  if (!session) return null;
+  const stored = findUserById(session.userId);
   if (!stored || !stored.is_active) return null;
+  // An admin "sign out everywhere", block, or password reset ends older sessions
+  const revokedAt = stored.sessions_revoked_at ? Date.parse(stored.sessions_revoked_at) : NaN;
+  if (Number.isFinite(revokedAt) && session.issuedAt < revokedAt) return null;
   return { user: stripSecrets(stored), stored };
 }
 
@@ -28,4 +30,15 @@ export function unauthorized(message = "Authentication required") {
 
 export function forbidden(message = "Access denied") {
   return NextResponse.json({ success: false, error: message }, { status: 403 });
+}
+
+// Writes need a signed-in, unblocked account. Editing and hard deletes stay with dashboard roles;
+// collectors ask for a deletion through /api/deletions instead. A phone survey carries the
+// account that recorded it, and only that account may send it.
+export function rejectWriter(req: Request, dashboardOnly: boolean, recordedBy?: unknown): NextResponse | null {
+  const auth = authenticateRequest(req);
+  if (!auth) return unauthorized("Your session ended or the account is blocked. Sign in again to save surveys.");
+  if (dashboardOnly && !canAccessWebDashboard(auth.user.role)) return forbidden("Only dashboard users can change or delete surveys");
+  if (recordedBy && String(recordedBy) !== auth.user.id) return forbidden("This survey was recorded by another collector. Only that collector can send it.");
+  return null;
 }

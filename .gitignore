@@ -20,6 +20,7 @@ yarn-error.log*
 
 # Local Env Files
 .env
+.env.docker
 .env.local
 .env.development.local
 .env.test.local
@@ -66,6 +67,10 @@ firebase-key.json
 !public/downloads/*.apk
 roads_excel_content.txt
 all_assets.txt
+
+# Runtime stores written by the API (data/users-db.json stays tracked)
+data/deletions-db.json
+data/audit-logs.json
 
 # Scratch / temp
 scratch/

@@ -14,7 +14,8 @@ export type StoredUser = UserProfile & {
   password?: string;
 };
 
-const USERS_FILE = path.resolve(process.cwd(), "public", "users-db.json");
+/** Outside public/ so the store is never served as a static file. */
+const USERS_FILE = path.resolve(process.cwd(), "data", "users-db.json");
 
 /** Vercel/serverless deployments ship a read-only bundle — persist only locally. */
 function canPersistUsersStore(): boolean {
@@ -205,6 +206,7 @@ export function getUsersStore(): StoredUser[] {
   }
   if (canPersistUsersStore()) {
     try {
+      fs.mkdirSync(path.dirname(USERS_FILE), { recursive: true });
       fs.writeFileSync(USERS_FILE, JSON.stringify(INITIAL_USERS, null, 2), "utf-8");
     } catch (e) {
       console.warn("Could not seed users-db.json:", e);
@@ -256,6 +258,15 @@ export function updateUserById(
   users[idx] = { ...users[idx], ...patch };
   writeUsersStore(users);
   return users[idx];
+}
+
+/** Remove an account permanently. Returns false when the id is unknown. */
+export function deleteUserById(id: string): boolean {
+  const users = getUsersStore();
+  const next = users.filter((u) => u.id !== id);
+  if (next.length === users.length) return false;
+  writeUsersStore(next);
+  return true;
 }
 
 export function isSuperAdmin(user: UserProfile | StoredUser | undefined): boolean {

@@ -1,24 +1,15 @@
 "use client";
-import { useEffect, useMemo, useRef, useState, type ReactNode, type CSSProperties } from "react";
-import { TileLayer, Marker, useMap, ZoomControl, Polyline } from "react-leaflet";
+import { useEffect, useRef, useState, type ReactNode, type CSSProperties } from "react";
+import { TileLayer, WMSTileLayer, Marker, useMap, ZoomControl } from "react-leaflet";
 import { LeafletProvider, createLeafletContext, type LeafletContextInterface } from "@react-leaflet/core";
 import L from "leaflet";
 import {
-  getRecordStatus,
-  getCategoryKey,
-  getStatusColor,
-  resolveAssetLocation,
+  getSurveyId,
   MAP_GOTO_EVENT,
   type MapGotoDetail,
 } from "@/components/helpers";
 import { Layers, ChevronDown } from "lucide-react";
-import { BASEMAPS, type BasemapId } from "@/lib/mapLayers";
-
-const parseLineCoordinates = (record: any): [number, number][] | null => {
-  const loc = resolveAssetLocation(record);
-  if (loc?.kind === "line") return loc.coords;
-  return null;
-};
+import { BASEMAPS, GEOSERVER_BASE_URL, OVERLAY_GROUPS, type BasemapId } from "@/lib/mapLayers";
 
 const selectedPinIcon = L.divIcon({
   className: "custom-div-icon",
@@ -129,26 +120,6 @@ function SelectedAssetMarker({ focus }: { focus: MapGotoDetail | null }) {
   );
 }
 
-const createCustomIcon = (condition: string) =>
-  L.divIcon({
-    className: "custom-div-icon",
-    html: `<div class="map-pin ${condition}"></div>`,
-    iconSize: [12, 12],
-    iconAnchor: [6, 6],
-  });
-
-const hasValidGeo = (r: any) => {
-  if (!Array.isArray(r?._geolocation) || r._geolocation.length < 2) return false;
-  const lat = Number(r._geolocation[0]);
-  const lng = Number(r._geolocation[1]);
-  return Number.isFinite(lat) && Number.isFinite(lng);
-};
-
-function recordKey(record: any, prefix: string, index: number) {
-  const id = record?._id ?? record?.id ?? record?.survey_id;
-  return id != null && String(id).length > 0 ? `${prefix}-${id}-${index}` : `${prefix}-${index}`;
-}
-
 function clearLeafletNode(node: HTMLElement) {
   const existing = (window as any).__motidMap as L.Map | undefined;
   if (existing) {
@@ -222,6 +193,84 @@ function SafeMapContainer({
   );
 }
 
+function recordFromFeature(properties: Record<string, unknown>, latlng: L.LatLng) {
+  const surveyId = String(properties.survey_id || properties.id || "");
+  return {
+    ...properties,
+    id: surveyId,
+    _id: surveyId,
+    survey_id: surveyId,
+    asset_category: properties.asset_category || null,
+    _geolocation: [latlng.lat, latlng.lng],
+  };
+}
+
+/** One WMS image for every visible layer. A click asks GeoServer which feature is under the pointer. */
+function WmsIdentify({
+  layerNames,
+  records,
+  onSelectRecord,
+}: {
+  layerNames: string[];
+  records: any[];
+  onSelectRecord: (record: any) => void;
+}) {
+  const map = useMap();
+  const layerKey = layerNames.join(",");
+
+  useEffect(() => {
+    if (!layerKey) return;
+
+    const onClick = async (event: L.LeafletMouseEvent) => {
+      const size = map.getSize();
+      const bounds = map.getBounds();
+      const crs = map.options.crs;
+      if (!crs) return;
+      const point = map.latLngToContainerPoint(event.latlng);
+      const northWest = crs.project(bounds.getNorthWest());
+      const southEast = crs.project(bounds.getSouthEast());
+      const params = new URLSearchParams({
+        service: "WMS",
+        version: "1.1.1",
+        request: "GetFeatureInfo",
+        layers: layerKey,
+        query_layers: layerKey,
+        styles: "",
+        info_format: "application/json",
+        feature_count: "8",
+        buffer: "8",
+        x: String(Math.round(point.x)),
+        y: String(Math.round(point.y)),
+        width: String(size.x),
+        height: String(size.y),
+        srs: crs.code || "EPSG:3857",
+        bbox: [northWest.x, southEast.y, southEast.x, northWest.y].join(","),
+      });
+
+      try {
+        const response = await fetch(`${GEOSERVER_BASE_URL}/wms?${params}`);
+        if (!response.ok) return;
+        const payload = await response.json();
+        const features = Array.isArray(payload?.features) ? payload.features : [];
+        const feature = features[features.length - 1];
+        const surveyId = String(feature?.properties?.survey_id || "").trim();
+        if (!surveyId) return;
+        const loaded = records.find((record) => getSurveyId(record) === surveyId);
+        onSelectRecord(loaded || recordFromFeature(feature.properties, event.latlng));
+      } catch {
+        // A miss or a non-JSON exception leaves the current selection alone.
+      }
+    };
+
+    map.on("click", onClick);
+    return () => {
+      map.off("click", onClick);
+    };
+  }, [map, layerKey, records, onSelectRecord]);
+
+  return null;
+}
+
 interface MapViewProps {
   records: any[];
   selectedRecord: any | null;
@@ -232,7 +281,6 @@ interface MapViewProps {
 
 export default function MapView({
   records,
-  selectedRecord,
   mapFocus = null,
   onSelectRecord,
   visibleLayers = {},
@@ -249,48 +297,10 @@ export default function MapView({
   const [basemap, setBasemap] = useState<BasemapId>("hybrid");
   const [basemapOpen, setBasemapOpen] = useState(false);
   const layer = BASEMAPS[basemap] ?? BASEMAPS.hybrid;
-
-  const lineLayers = useMemo(() => {
-    return records.map((record, index) => {
-      const lineCoords = parseLineCoordinates(record);
-      if (!lineCoords || lineCoords.length === 0) return null;
-      const catKey = getCategoryKey(record);
-      if (visibleLayers[catKey] === false) return null;
-      const condition = getRecordStatus(record);
-      return (
-        <Polyline
-          key={recordKey(record, "line", index)}
-          positions={lineCoords}
-          pathOptions={{
-            color: getStatusColor(condition),
-            weight: selectedRecord && selectedRecord._id === record._id ? 7 : 4,
-            opacity: selectedRecord && selectedRecord._id === record._id ? 1.0 : 0.7,
-          }}
-          eventHandlers={{ click: () => onSelectRecord(record) }}
-        />
-      );
-    });
-  }, [records, visibleLayers, selectedRecord, onSelectRecord]);
-
-  const markerLayers = useMemo(() => {
-    return records.map((record, index) => {
-      if (!hasValidGeo(record)) return null;
-      const catKey = getCategoryKey(record);
-      if (visibleLayers[catKey] === false) return null;
-      const condition = getRecordStatus(record);
-      const lat = Number(record._geolocation[0]);
-      const lng = Number(record._geolocation[1]);
-
-      return (
-        <Marker
-          key={recordKey(record, "marker", index)}
-          position={[lat, lng]}
-          icon={createCustomIcon(condition)}
-          eventHandlers={{ click: () => onSelectRecord(record) }}
-        />
-      );
-    });
-  }, [records, visibleLayers, onSelectRecord]);
+  const activeLayerNames = OVERLAY_GROUPS.flatMap((group) => group.items)
+    .filter((item) => visibleLayers[item.key] !== false)
+    .map((item) => item.geoserverLayer);
+  const wmsLayerParam = activeLayerNames.join(",");
 
   if (!mounted) {
     return (
@@ -413,8 +423,23 @@ export default function MapView({
       >
         <ZoomControl position="bottomright" />
         <TileLayer key={basemap} attribution={layer.attribution} url={layer.url} maxZoom={20} />
-        {lineLayers}
-        {markerLayers}
+        {wmsLayerParam ? (
+          <WMSTileLayer
+            key={wmsLayerParam}
+            url={`${GEOSERVER_BASE_URL}/wms`}
+            layers={wmsLayerParam}
+            format="image/png"
+            transparent
+            version="1.1.1"
+            opacity={0.92}
+            maxZoom={20}
+          />
+        ) : null}
+        <WmsIdentify
+          layerNames={activeLayerNames}
+          records={records}
+          onSelectRecord={onSelectRecord}
+        />
         <MapGoToController focus={mapFocus} />
         <SelectedAssetMarker focus={mapFocus} />
       </SafeMapContainer>

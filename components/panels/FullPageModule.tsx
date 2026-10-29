@@ -19,6 +19,7 @@ import ReportsPage from "./ReportsPage";
 import DashboardPage from "./DashboardPage";
 import SettingsPage from "./SettingsPage";
 import { useCategoryBrowse } from "@/hooks/useCategoryBrowse";
+import { authFetch } from "@/lib/authClient";
 import {
   SEALED_ROAD_CLASS_OPTIONS,
   SEALED_ROAD_TYPE_OPTIONS,
@@ -3510,7 +3511,7 @@ function DatabasePage({ onSelectRecord, onRefresh, onToast }: { records?: any[];
       return;
     }
     try {
-      const res = await fetch(`/api/roads?id=${id}`, { method: "DELETE" });
+      const res = await authFetch(`/api/roads?id=${id}`, { method: "DELETE" });
       const data = await res.json();
       if (res.ok && data.success) {
         if (onToast) onToast(data.message || "Record deleted successfully.", "success");
@@ -3542,9 +3543,8 @@ function DatabasePage({ onSelectRecord, onRefresh, onToast }: { records?: any[];
         record.source = "dashboard";
       }
 
-      const res = await fetch(url, {
+      const res = await authFetch(url, {
         method: method,
-        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ record }),
       });
 
@@ -4052,8 +4052,6 @@ function DatabasePage({ onSelectRecord, onRefresh, onToast }: { records?: any[];
 
 
 
-import UserManagementPanel from "./UserManagementPanel";
-import DeletionApprovalsPanel from "./DeletionApprovalsPanel";
 import { UserProfile } from "@/components/helpers";
 
 const MODULE_TITLES: Record<string, string> = {
@@ -4097,9 +4095,10 @@ interface FullPageModuleProps {
   currentUser?: UserProfile;
   onNavSelect?: (m: NavModule) => void;
   onSignOut?: () => void;
+  onRefreshProfile?: () => Promise<void>;
 }
 
-export default function FullPageModule({ module, records, onSelectRecord, onClose, onRefresh, onToast, lastSynced, currentUser, onNavSelect, onSignOut }: FullPageModuleProps) {
+export default function FullPageModule({ module, records, onSelectRecord, onClose, onRefresh, onToast, lastSynced, currentUser, onNavSelect, onSignOut, onRefreshProfile }: FullPageModuleProps) {
   const activeUser: UserProfile = currentUser || {
     id: "usr-master-1",
     email: "ict.admin@transport.gov.zw",
@@ -4110,7 +4109,8 @@ export default function FullPageModule({ module, records, onSelectRecord, onClos
 
   return (
     <div style={{ position: "absolute", inset: 0, background: "var(--bg-app)", display: "flex", flexDirection: "column", zIndex: 1000 }}>
-      {/* Module header bar */}
+      {/* Module header bar (Settings, Users and Approvals share the Settings header) */}
+      {module !== "settings" && module !== "users" && module !== "approvals" && (
       <div style={{ background: "#fff", borderBottom: "2px solid var(--gold)", padding: "10px 20px", display: "flex", alignItems: "center", justifyContent: "space-between", flexShrink: 0, boxShadow: "var(--shadow-sm)" }}>
         <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
           <div style={{ width: 4, height: 22, background: "var(--green)", borderRadius: 2 }} />
@@ -4120,35 +4120,28 @@ export default function FullPageModule({ module, records, onSelectRecord, onClos
           <div>
             <div style={{ fontFamily: "var(--font-title)", fontSize: 15, fontWeight: 800, color: "var(--text-primary)", display: "flex", alignItems: "center", gap: 8 }}>
               {MODULE_TITLES[module] ?? module}
-              {module !== "settings" && module !== "users" && module !== "approvals" && (
-                <span style={{ background: "var(--bg-active)", color: "var(--green)", fontSize: 10, fontWeight: 700, padding: "2px 7px", borderRadius: 10, border: "1px solid var(--border)" }}>
-                  {module === "survey" || module === "database" || module === "gallery"
-                    ? "Live server pages"
-                    : `${records.length.toLocaleString()} records`}
-                </span>
-              )}
+              <span style={{ background: "var(--bg-active)", color: "var(--green)", fontSize: 10, fontWeight: 700, padding: "2px 7px", borderRadius: 10, border: "1px solid var(--border)" }}>
+                {module === "survey" || module === "database" || module === "gallery"
+                  ? "Live server pages"
+                  : `${records.length.toLocaleString()} records`}
+              </span>
             </div>
             <div style={{ fontSize: 9.5, color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.6px" }}>
               Roads Department · Zimbabwe
-              {lastSynced && module !== "settings" && module !== "users" && module !== "approvals" && (
+              {lastSynced && (
                 <span> · Last synced: {lastSynced.toLocaleTimeString()}</span>
               )}
             </div>
           </div>
         </div>
-        <button onClick={() => {
-          if ((module === "users" || module === "approvals") && onNavSelect) {
-            onNavSelect("settings");
-            return;
-          }
-          onClose();
-        }} style={{ background: "var(--bg-app)", border: "1px solid var(--border)", borderRadius: 8, padding: "7px 14px", fontSize: 11.5, fontWeight: 700, color: "var(--text-secondary)", cursor: "pointer", display: "flex", alignItems: "center", gap: 6, fontFamily: "var(--font-body)", transition: "all 0.15s" }}
+        <button onClick={onClose} style={{ background: "var(--bg-app)", border: "1px solid var(--border)", borderRadius: 8, padding: "7px 14px", fontSize: 11.5, fontWeight: 700, color: "var(--text-secondary)", cursor: "pointer", display: "flex", alignItems: "center", gap: 6, fontFamily: "var(--font-body)", transition: "all 0.15s" }}
           onMouseOver={e => (e.currentTarget.style.borderColor = "var(--green)")}
           onMouseOut={e => (e.currentTarget.style.borderColor = "var(--border)")}>
-          {module === "users" || module === "approvals" ? "← Settings" : "🗺 Back to Map"}
+          🗺 Back to Map
           <X size={13} />
         </button>
       </div>
+      )}
 
       {/* Module content */}
       <div style={{ flex: 1, overflow: "hidden" }}>
@@ -4161,12 +4154,16 @@ export default function FullPageModule({ module, records, onSelectRecord, onClos
         {module === "reports"   && <ReportsPage   records={records} onSelectRecord={onSelectRecord} currentUser={activeUser} />}
         {module === "documents" && <DocumentsPage />}
         {module === "export"    && <ExportPage    records={records} onSelectRecord={onSelectRecord} />}
-        {module === "users"     && <UserManagementPanel currentUser={activeUser} onToast={onToast} />}
-        {module === "approvals" && <DeletionApprovalsPanel currentUser={activeUser} onToast={onToast} onRefreshRecords={onRefresh} />}
-        {module === "settings"  && (
+        {(module === "settings" || module === "users" || module === "approvals") && (
           <SettingsPage
             currentUser={currentUser ?? activeUser}
+            initialSection={module === "settings" ? "account" : module}
+            onRefreshRecords={onRefresh}
+            records={records}
+            onSelectRecord={onSelectRecord}
             onNavSelect={onNavSelect}
+            onClose={onClose}
+            onRefreshProfile={onRefreshProfile}
             onSignOut={onSignOut}
             onToast={onToast}
           />

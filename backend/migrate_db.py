@@ -16,14 +16,12 @@ elif os.path.exists("backend/.env"):
     load_dotenv("backend/.env")
 
 def migrate():
-    # Retrieve postgres connection string from environment
-    # Fallback to the explicit connection string provided by the user if not in env
-    postgres_url = os.getenv(
-        "DATABASE_URL", 
-        "postgresql://postgres:Thandolwekosi25!@db.kchmhpwmyubesocdssga.supabase.co:5432/postgres"
-    )
-    
-    print(f"Connecting to database to run migrations...")
+    postgres_url = os.getenv("DATABASE_URL", "").strip()
+    if not postgres_url:
+        print("DATABASE_URL is required", file=sys.stderr)
+        return False
+
+    print("Connecting to the database from DATABASE_URL...")
     try:
         conn = psycopg2.connect(postgres_url)
         conn.autocommit = True

@@ -1,0 +1,14 @@
+---
+description: GeoServer WMS map, layer names, and condition styles
+globs: components/MapView.tsx,lib/mapLayers.ts,docker/geoserver/**,components/helpers.ts
+alwaysApply: false
+---
+
+# Map and GeoServer
+
+Follow `.aiassistant/rules/map-geoserver.md`.
+
+- One WMS image for the visible layers. One unknown layer name blanks the map.
+- Workspace `road_condition`. Shelverts layer is `survey_shelvets`.
+- Do not render survey GeoJSON polylines or markers for the whole dataset.
+- Condition colors stay aligned with `getStatusColor`.

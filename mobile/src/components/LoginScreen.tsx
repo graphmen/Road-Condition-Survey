@@ -47,11 +47,17 @@ export function LoginScreen({ serverUrl, onLoginSuccess, onServerUrlChange }: Lo
     setTesting(true);
     try {
       const base = normalizeServerUrl(backendUrl);
-      const res = await fetch(`${base}/api/roads`, { method: "GET" });
+      const res = await fetch(`${base}/api/roads?counts=1`, { method: "GET" });
+      const data = res.ok ? await res.json().catch(() => null) : null;
       if (!res.ok) {
         setError(`Server responded with status ${res.status}. Check the URL.`);
+      } else if (!data) {
+        setError("That URL answered, but it is not the survey dashboard. Check the URL.");
       } else {
         persistServerUrl(base);
+        if (data.fallback || data.source !== "server") {
+          setError("Server reached, but its survey database is offline. Surveys cannot sync until it is back.");
+        }
       }
     } catch {
       setError(`Cannot reach ${normalizeServerUrl(backendUrl)}. Check Wi‑Fi/mobile data and the Server URL below.`);
@@ -79,7 +85,12 @@ export function LoginScreen({ serverUrl, onLoginSuccess, onServerUrlChange }: Lo
           password: password.trim(),
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => null);
+      if (!data) {
+        setError(`Server error (HTTP ${res.status}). Try again later or check the Server URL.`);
+        setLoading(false);
+        return;
+      }
       if (!res.ok || !data.success) {
         setError(data.error || "Login failed.");
         setLoading(false);

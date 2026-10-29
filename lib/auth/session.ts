@@ -16,6 +16,11 @@ export function createSessionToken(userId: string): string {
 
 /** Validate token; returns user id or null. */
 export function verifySessionToken(token: string | null | undefined): string | null {
+  return readSessionToken(token)?.userId ?? null;
+}
+
+/** Validate token; returns the user id and when the token was issued. */
+export function readSessionToken(token: string | null | undefined): { userId: string; issuedAt: number } | null {
   if (!token || typeof token !== "string") return null;
   const parts = token.split(".");
   if (parts.length !== 3) return null;
@@ -31,5 +36,5 @@ export function verifySessionToken(token: string | null | undefined): string | n
   } catch {
     return null;
   }
-  return userId;
+  return { userId, issuedAt: exp - TOKEN_TTL_MS };
 }

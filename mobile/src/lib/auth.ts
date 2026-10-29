@@ -1,3 +1,5 @@
+import { clearDbToken } from "./dbToken.ts";
+
 export type MobileUserRole =
   | "master_admin"
   | "ict_admin"
@@ -47,6 +49,7 @@ export function saveMobileAuth(user: MobileUserProfile, token: string) {
 }
 
 export function clearMobileAuth() {
+  clearDbToken();
   localStorage.removeItem(USER_KEY);
   localStorage.removeItem(TOKEN_KEY);
 }
@@ -67,10 +70,12 @@ export async function validateMobileSession(apiBase: string): Promise<MobileUser
   if (!token) return null;
   try {
     const res = await mobileAuthFetch(apiBase, "/api/auth/me");
-    if (!res.ok) {
+    if (res.status === 401 || res.status === 403) {
       clearMobileAuth();
       return null;
     }
+    // A server outage is not a sign-out: keep working offline with the saved account.
+    if (!res.ok) return getMobileUser();
     const data = await res.json();
     if (data.success && data.user) {
       localStorage.setItem(USER_KEY, JSON.stringify(data.user));

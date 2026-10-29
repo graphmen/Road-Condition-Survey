@@ -1,5 +1,9 @@
 /** Shared survey status / option helpers — keep in sync with mobile SelectWithOther values. */
 
+import { isValidPhotoSrc, normalizePhotos } from "../lib/surveyRow.ts";
+
+export { isValidPhotoSrc, normalizePhotos };
+
 export type UserRole =
   | "master_admin"
   | "ict_admin"
@@ -23,6 +27,12 @@ export interface UserProfile {
   is_super_admin?: boolean;
   /** Training venue shared login — no password change required. */
   is_training_account?: boolean;
+  /** ISO timestamps kept by the users API. Older accounts may not have them. */
+  created_at?: string;
+  updated_at?: string;
+  last_login_at?: string;
+  /** Session tokens issued before this time are rejected. */
+  sessions_revoked_at?: string;
 }
 
 export interface DeletionRequest {
@@ -138,6 +148,35 @@ export function canProvisionRole(currentUser: UserProfile, targetRole: UserRole)
   return false;
 }
 
+function sameArea(a: string | undefined, b: string | undefined): boolean {
+  return !!a && !!b && a.trim().toLowerCase() === b.trim().toLowerCase();
+}
+
+/**
+ * Whether the caller may edit, block, or sign out another account.
+ * The super admin and the shared training login are managed by no one else,
+ * and coordinators only manage the level below them inside their jurisdiction.
+ */
+export function canAdministerUser(caller: UserProfile | null | undefined, target: UserProfile): boolean {
+  if (!caller?.is_active || caller.id === target.id) return false;
+  if (target.is_super_admin || target.is_training_account) return false;
+  if (isSuperAdmin(caller)) return true;
+  if (!canProvisionRole(caller, target.role)) return false;
+  if (caller.role === "provincial_coordinator") return sameArea(caller.province, target.province);
+  if (caller.role === "district_coordinator") return sameArea(caller.district, target.district);
+  return true;
+}
+
+/** Password resets stay with the Master Admin and ICT team. */
+export function canResetUserPassword(caller: UserProfile | null | undefined, target: UserProfile): boolean {
+  return !!caller && (caller.role === "master_admin" || caller.role === "ict_admin") && canAdministerUser(caller, target);
+}
+
+/** Permanent removal stays with the Master Admin and ICT team; coordinators block instead. */
+export function canDeleteUser(caller: UserProfile | null | undefined, target: UserProfile): boolean {
+  return !!caller && (caller.role === "master_admin" || caller.role === "ict_admin") && canAdministerUser(caller, target);
+}
+
 /** Filter telemetry records according to logged-in user role & jurisdiction scope */
 export function filterRecordsByRoleScope(records: any[], user: UserProfile): any[] {
   if (!user || !records) return records || [];
@@ -246,90 +285,6 @@ export function getStatusColor(status: string): string {
   return map[status] || "#6b7280";
 }
 
-/** Metadata fields that match /image/ in the name but are not photo blobs. */
-const NON_PHOTO_FIELD_KEYS = new Set([
-  "image_SADC_compliant",
-  "image_sadc_compliant",
-  "sadc_compliant",
-  "sign_sadc_compliant",
-]);
-
-/** True when a string is a renderable photo src (data URL, http URL, or long base64). */
-export function isValidPhotoSrc(value: string): boolean {
-  const s = value.trim();
-  if (!s) return false;
-  if (/^(yes|no|mixed|true|false|null|none|n\/a)$/i.test(s)) return false;
-  if (s.startsWith("data:image")) return true;
-  if (/^https?:\/\//i.test(s)) return true;
-  if (s.startsWith("blob:")) return true;
-  if (s.startsWith("/") && s.length > 20) return true;
-  // Bare base64 without data-URL prefix (mobile occasionally sends this)
-  if (s.length > 500 && /^[A-Za-z0-9+/=\r\n]+$/.test(s.replace(/\s/g, ""))) return true;
-  return false;
-}
-
-function isPhotoFieldKey(key: string): boolean {
-  if (NON_PHOTO_FIELD_KEYS.has(key)) return false;
-  if (/sadc|compliant/i.test(key)) return false;
-  return /(_photo|photo_|^photos?$|^picture$|attachment)/i.test(key) || key === "image";
-}
-
-/** Resolve photo list from record / raw_data (mobile multi-photo & attachments). */
-export function normalizePhotos(r: any): string[] {
-  if (!r) return [];
-  const photos: string[] = [];
-
-  const addPhoto = (item: any) => {
-    if (!item) return;
-    if (typeof item === "string" && item.trim().length > 0) {
-      const s = item.trim();
-      // Postgres JSONB occasionally arrives as a stringified array
-      if (s.startsWith("[") && s.endsWith("]")) {
-        try {
-          const parsed = JSON.parse(s);
-          if (Array.isArray(parsed)) {
-            parsed.forEach(addPhoto);
-            return;
-          }
-        } catch {
-          /* keep as single URL/data URL */
-        }
-      }
-      if (!isValidPhotoSrc(s)) return;
-      photos.push(s);
-    } else if (Array.isArray(item)) {
-      item.forEach(addPhoto);
-    } else if (typeof item === "object") {
-      const url = item.download_url || item.url || item.path || item.filename;
-      if (typeof url === "string" && isValidPhotoSrc(url)) {
-        photos.push(url.trim());
-      }
-    }
-  };
-
-  // Dedicated multi-photo column (Supabase JSONB)
-  addPhoto(r.photos);
-  addPhoto(r._allPhotos);
-  addPhoto(r.photo);
-  addPhoto(r.image);
-  if (Array.isArray(r.images)) r.images.forEach(addPhoto);
-
-  const raw = r.raw_data;
-  if (raw && typeof raw === "object") {
-    addPhoto(raw.photos);
-    addPhoto(raw.photo);
-    addPhoto(raw.image);
-    if (Array.isArray(raw.images)) raw.images.forEach(addPhoto);
-    if (Array.isArray(raw._attachments)) raw._attachments.forEach(addPhoto);
-    // Legacy / mobile field names (Bridge_Photo, Road_Photo, etc.)
-    for (const [key, val] of Object.entries(raw)) {
-      if (isPhotoFieldKey(key)) addPhoto(val);
-    }
-  }
-
-  return Array.from(new Set(photos));
-}
-
 /** True when record metadata indicates photos exist (list payloads may omit blobs). */
 export function recordHasPhotos(r: any): boolean {
   if (!r) return false;
@@ -346,6 +301,9 @@ export function slimRecordForList(r: any): any {
   delete out.photos;
   delete out._allPhotos;
   delete out.raw_data;
+  delete out.road_segment_geojson;
+  delete out.segment_geojson;
+  delete out.road_segment_points;
   return out;
 }
 

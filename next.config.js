@@ -1,6 +1,12 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: false,
+  experimental: {
+    // The user store is read with fs at runtime, so ship it with the API functions on Vercel.
+    outputFileTracingIncludes: {
+      "/api/**": ["./data/users-db.json"],
+    },
+  },
   async rewrites() {
     return [
       { source: "/collector", destination: "/collector/index.html" },

@@ -1,10 +1,11 @@
 "use client";
 
 import React, { useState, useEffect, useMemo } from "react";
-import { UserProfile, UserRole, ROLE_LABELS, canProvisionRole, isSuperAdmin } from "@/components/helpers";
+import { UserProfile, UserRole, ROLE_LABELS, canAdministerUser, canDeleteUser, canProvisionRole, canResetUserPassword, isSuperAdmin } from "@/components/helpers";
 import { authFetch } from "@/lib/authClient";
-import { Users, UserPlus, Shield, RefreshCw, Search } from "lucide-react";
+import { Users, UserPlus, Search } from "lucide-react";
 import ListPager, { LIST_FILTER } from "./ListPager";
+import UserProfileView, { roleBadgeStyle } from "./UserProfileView";
 
 const PAGE_SIZE = 20;
 const ALL_ROLES = Object.keys(ROLE_LABELS) as UserRole[];
@@ -12,6 +13,8 @@ const ALL_ROLES = Object.keys(ROLE_LABELS) as UserRole[];
 interface UserManagementPanelProps {
   currentUser: UserProfile;
   onToast: (msg: string, type: "success" | "error" | "info") => void;
+  records?: any[];
+  onSelectRecord?: (record: any) => void;
 }
 
 const PROVINCES = [
@@ -38,7 +41,7 @@ const DISTRICTS_BY_PROVINCE: Record<string, string[]> = {
   "Matabeleland South": ["Beitbridge", "Bulilima", "Gwanda", "Insiza", "Matobo", "Mangwe", "Umzingwane"]
 };
 
-export default function UserManagementPanel({ currentUser, onToast }: UserManagementPanelProps) {
+export default function UserManagementPanel({ currentUser, onToast, records = [], onSelectRecord }: UserManagementPanelProps) {
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -58,6 +61,7 @@ export default function UserManagementPanel({ currentUser, onToast }: UserManage
   const [statusFilter, setStatusFilter] = useState<"all" | "active" | "disabled">("all");
   const [provinceFilter, setProvinceFilter] = useState("all");
   const [page, setPage] = useState(0);
+  const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
 
   // Auto-lock location fields based on supervisor scope
   useEffect(() => {
@@ -148,6 +152,7 @@ export default function UserManagementPanel({ currentUser, onToast }: UserManage
       const data = await res.json();
       if (data.success && data.temporary_password) {
         setLastTempPassword({ email, password: data.temporary_password });
+        if (data.user) setUsers((prev) => prev.map((u) => (u.id === data.user.id ? data.user : u)));
         onToast(`Password reset for ${email}`, "success");
       } else {
         onToast(data.error || "Reset failed", "error");
@@ -207,73 +212,70 @@ export default function UserManagementPanel({ currentUser, onToast }: UserManage
     if (page > pages - 1) setPage(Math.max(0, pages - 1));
   }, [page, pages]);
 
-  const getRoleBadgeStyle = (role: UserRole) => {
-    switch (role) {
-      case "master_admin": return { bg: "rgba(220,38,38,0.1)", color: "#dc2626", border: "1px solid rgba(220,38,38,0.2)" };
-      case "ict_admin": return { bg: "rgba(190,24,93,0.1)", color: "#be185d", border: "1px solid rgba(190,24,93,0.2)" };
-      case "national_coordinator": return { bg: "rgba(124,58,237,0.1)", color: "#7c3aed", border: "1px solid rgba(124,58,237,0.2)" };
-      case "provincial_coordinator": return { bg: "rgba(37,99,235,0.1)", color: "#2563eb", border: "1px solid rgba(37,99,235,0.2)" };
-      case "district_coordinator": return { bg: "rgba(217,119,6,0.1)", color: "#d97706", border: "1px solid rgba(217,119,6,0.2)" };
-      default: return { bg: "rgba(0,102,51,0.1)", color: "#006633", border: "1px solid rgba(0,102,51,0.2)" };
-    }
-  };
+
+  const tempPasswordNotice = lastTempPassword && (
+    <div style={{ padding: 12, background: "#fffbeb", border: "1px solid #fcd34d", borderRadius: 8, fontSize: 11 }}>
+      <strong>Temporary password for {lastTempPassword.email}:</strong>
+      <code style={{ display: "block", marginTop: 6, fontSize: 13, fontWeight: 800, color: "#92400e" }}>{lastTempPassword.password}</code>
+      <span style={{ color: "#78716c", fontSize: 10 }}>Share securely. User must change password on first login.</span>
+      <button type="button" onClick={() => setLastTempPassword(null)} style={{ marginTop: 8, fontSize: 10, cursor: "pointer" }}>Dismiss</button>
+    </div>
+  );
+
+  const selectedUser = selectedUserId ? users.find((u) => u.id === selectedUserId) : undefined;
+  if (selectedUser) {
+    return (
+      <UserProfileView
+        user={selectedUser}
+        users={users}
+        currentUser={currentUser}
+        records={records}
+        canAdminister={canAdministerUser(currentUser, selectedUser)}
+        canResetPassword={canResetUserPassword(currentUser, selectedUser)}
+        canDelete={canDeleteUser(currentUser, selectedUser)}
+        resetting={resettingId === selectedUser.id}
+        tempPasswordNotice={tempPasswordNotice}
+        onBack={() => setSelectedUserId(null)}
+        onResetPassword={() => handleResetPassword(selectedUser.id, selectedUser.email)}
+        onUserUpdated={(updated) => setUsers((prev) => prev.map((u) => (u.id === updated.id ? updated : u)))}
+        onUserDeleted={(id) => {
+          setUsers((prev) => prev.filter((u) => u.id !== id));
+          setSelectedUserId(null);
+        }}
+        onSelectRecord={onSelectRecord}
+        onToast={onToast}
+      />
+    );
+  }
 
   return (
-    <div style={{ height: "100%", display: "flex", flexDirection: "column", background: "var(--bg-app)", overflow: "hidden" }}>
-      
-      {/* Header */}
-      <div style={{ background: "#fff", borderBottom: "1px solid var(--border)", padding: "16px 24px", flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12 }}>
-        <div>
-          <h2 style={{ fontSize: 16, fontWeight: 800, color: "var(--text-primary)", margin: 0, display: "flex", alignItems: "center", gap: 8 }}>
-            <Users size={20} color="#006633" /> Hierarchical User Provisioning &amp; Access Controls
-          </h2>
-          <p style={{ fontSize: 11, color: "var(--text-secondary)", margin: "2px 0 0 0" }}>
-            Provision team accounts, enforce jurisdiction scopes, and manage active system privileges.
+    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+
+      {/* Header — matches the other Settings sections */}
+      <div className="settings-section-head" style={{ marginBottom: 2 }}>
+        <div style={{ minWidth: 0 }}>
+          <h2 style={{ fontFamily: "var(--font-title)", fontSize: 15, fontWeight: 700, color: "var(--text-primary)", margin: 0 }}>Users</h2>
+          <p style={{ fontSize: 12.5, color: "var(--text-secondary)", margin: "2px 0 0" }}>
+            Provision team accounts, assign jurisdiction scope, and manage access. Credentials work on web and mobile.
           </p>
         </div>
 
-        <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
           <button
-            onClick={fetchUsers}
-            style={{ padding: "8px 12px", borderRadius: 8, border: "1px solid var(--border)", background: "#fff", fontSize: 11.5, fontWeight: 700, cursor: "pointer", display: "flex", alignItems: "center", gap: 6 }}
-          >
-            <RefreshCw size={14} className={isLoading ? "spin-icon" : ""} /> Refresh
-          </button>
-          
-          <button
+            type="button"
             onClick={() => setShowCreateModal(true)}
-            style={{ padding: "8px 16px", borderRadius: 8, border: "none", background: "#006633", color: "#fff", fontSize: 11.5, fontWeight: 800, cursor: "pointer", display: "flex", alignItems: "center", gap: 6 }}
+            style={{ padding: "6px 12px", borderRadius: 8, border: "1px solid var(--green)", background: "var(--green)", color: "var(--text-white)", fontSize: 12, fontWeight: 700, cursor: "pointer", display: "flex", alignItems: "center", gap: 6, fontFamily: "var(--font-body)" }}
           >
-            <UserPlus size={15} /> Provision New Account
+            <UserPlus size={13} /> New account
           </button>
         </div>
       </div>
 
-      {/* Scope Banner */}
-      <div style={{ background: "rgba(0,102,51,0.06)", borderBottom: "1px solid rgba(0,102,51,0.12)", padding: "10px 24px", fontSize: 11, color: "var(--text-primary)", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <Shield size={14} color="#006633" />
-          <span>Active Session Scope: <strong>{ROLE_LABELS[currentUser.role]}</strong></span>
-          {currentUser.province && <span style={{ background: "#fff", padding: "2px 8px", borderRadius: 12, border: "1px solid var(--border)", fontWeight: 700, fontSize: 10 }}>📍 Province: {currentUser.province}</span>}
-          {currentUser.district && <span style={{ background: "#fff", padding: "2px 8px", borderRadius: 12, border: "1px solid var(--border)", fontWeight: 700, fontSize: 10 }}>📍 District: {currentUser.district}</span>}
-        </div>
-        <div style={{ fontSize: 10, color: "var(--text-secondary)", fontWeight: 600 }}>
-          Unified Web &amp; Mobile Credentials Enabled
-        </div>
-      </div>
-
-      {lastTempPassword && (
-        <div style={{ margin: "0 24px", padding: 12, background: "#fffbeb", border: "1px solid #fcd34d", borderRadius: 8, fontSize: 11 }}>
-          <strong>Temporary password for {lastTempPassword.email}:</strong>
-          <code style={{ display: "block", marginTop: 6, fontSize: 13, fontWeight: 800, color: "#92400e" }}>{lastTempPassword.password}</code>
-          <span style={{ color: "#78716c", fontSize: 10 }}>Share securely. User must change password on first login.</span>
-          <button type="button" onClick={() => setLastTempPassword(null)} style={{ marginTop: 8, fontSize: 10, cursor: "pointer" }}>Dismiss</button>
-        </div>
-      )}
+      {tempPasswordNotice}
 
       {/* Filters */}
-      <div style={{ padding: "12px 24px", borderBottom: "1px solid var(--border)", background: "#fafcfb", display: "flex", gap: 10, alignItems: "center", flexShrink: 0, flexWrap: "wrap" }}>
-        <div style={{ position: "relative", flex: "2 1 220px", minWidth: 180 }}>
+      <div className="settings-filter-row">
+        <div style={{ position: "relative", minWidth: 0 }}>
           <Search size={13} style={{ position: "absolute", left: 10, top: "50%", transform: "translateY(-50%)", color: "var(--text-muted)" }} />
           <input
             placeholder="Search name, email, phone…"
@@ -291,7 +293,7 @@ export default function UserManagementPanel({ currentUser, onToast }: UserManage
         <select value={statusFilter} onChange={(e) => { setStatusFilter(e.target.value as "all" | "active" | "disabled"); setPage(0); }} style={LIST_FILTER}>
           <option value="all">All status</option>
           <option value="active">Active</option>
-          <option value="disabled">Disabled</option>
+          <option value="disabled">Blocked</option>
         </select>
         <select value={provinceFilter} onChange={(e) => { setProvinceFilter(e.target.value); setPage(0); }} style={LIST_FILTER}>
           <option value="all">All provinces</option>
@@ -305,8 +307,8 @@ export default function UserManagementPanel({ currentUser, onToast }: UserManage
         </span>
       </div>
 
-      {/* User Table Workspace */}
-      <div style={{ flex: 1, overflowY: "auto", padding: 24 }}>
+      {/* User table */}
+      <div>
         {isLoading ? (
           <div style={{ display: "flex", alignItems: "center", justifyContent: "center", height: 240, color: "var(--text-muted)", fontSize: 12, flexDirection: "column", gap: 10 }}>
             <div style={{ width: 28, height: 28, border: "3px solid rgba(0,102,51,0.15)", borderTop: "3px solid #006633", borderRadius: "50%", animation: "spin 0.8s linear infinite" }} />
@@ -324,8 +326,9 @@ export default function UserManagementPanel({ currentUser, onToast }: UserManage
             <div style={{ fontSize: 12, marginTop: 4 }}>Clear search or change role, status, or province.</div>
           </div>
         ) : (
-          <div style={{ background: "#fff", borderRadius: 12, border: "1px solid var(--border)", overflow: "hidden", boxShadow: "0 2px 8px rgba(0,0,0,0.04)" }}>
-            <table style={{ width: "100%", borderCollapse: "collapse", textAlign: "left", fontSize: 11.5 }}>
+          <div style={{ background: "var(--bg-card)", borderRadius: 8, border: "1px solid var(--border)", overflow: "hidden" }}>
+            <div style={{ overflowX: "auto" }}>
+            <table style={{ width: "100%", minWidth: 760, borderCollapse: "collapse", textAlign: "left", fontSize: 11.5 }}>
               <thead>
                 <tr style={{ background: "var(--bg-app)", borderBottom: "1px solid var(--border)", color: "var(--text-secondary)", fontSize: 10, textTransform: "uppercase", letterSpacing: "0.5px" }}>
                   <th style={{ padding: "12px 16px" }}>#</th>
@@ -341,16 +344,22 @@ export default function UserManagementPanel({ currentUser, onToast }: UserManage
               </thead>
               <tbody>
                 {pageSlice.map((u, i) => {
-                  const b = getRoleBadgeStyle(u.role);
+                  const b = roleBadgeStyle(u.role);
                   return (
                     <tr key={u.id} style={{ borderBottom: "1px solid var(--border)" }}>
                       <td style={{ padding: "14px 16px", color: "var(--text-muted)", fontWeight: 700, width: 40 }}>{pageSafe * PAGE_SIZE + i + 1}</td>
                       <td style={{ padding: "14px 16px" }}>
-                        <div style={{ fontWeight: 800, color: "var(--text-primary)" }}>{u.full_name}</div>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedUserId(u.id)}
+                          style={{ background: "none", border: "none", padding: 0, font: "inherit", fontWeight: 800, color: "var(--green)", cursor: "pointer", textAlign: "left" }}
+                        >
+                          {u.full_name}
+                        </button>
                         <div style={{ fontSize: 10.5, color: "var(--text-muted)", marginTop: 2 }}>{u.email}</div>
                       </td>
                       <td style={{ padding: "14px 16px" }}>
-                        <span style={{ background: b.bg, color: b.color, border: b.border, padding: "3px 10px", borderRadius: 6, fontSize: 10, fontWeight: 800 }}>
+                        <span style={{ background: b.bg, color: b.color, border: b.border, padding: "3px 10px", borderRadius: 6, fontSize: 10, fontWeight: 800, whiteSpace: "nowrap" }}>
                           {ROLE_LABELS[u.role]}
                         </span>
                       </td>
@@ -369,13 +378,13 @@ export default function UserManagementPanel({ currentUser, onToast }: UserManage
                       </td>
                       <td style={{ padding: "14px 16px" }}>
                         <span style={{ background: u.is_active ? "rgba(0,102,51,0.1)" : "rgba(220,38,38,0.1)", color: u.is_active ? "#006633" : "#dc2626", padding: "3px 8px", borderRadius: 6, fontSize: 10, fontWeight: 800 }}>
-                          {u.is_active ? "Active" : "Disabled"}
+                          {u.is_active ? "Active" : "Blocked"}
                         </span>
                         {u.is_super_admin && <span style={{ marginLeft: 6, fontSize: 9, fontWeight: 800, color: "#dc2626" }}>SUPER</span>}
                       </td>
                       {(currentUser.role === "master_admin" || currentUser.role === "ict_admin") && (
                         <td style={{ padding: "14px 16px" }}>
-                          {!u.is_super_admin && u.id !== currentUser.id && (
+                          {canResetUserPassword(currentUser, u) && (
                             <button
                               type="button"
                               disabled={resettingId === u.id}
@@ -392,13 +401,11 @@ export default function UserManagementPanel({ currentUser, onToast }: UserManage
                 })}
               </tbody>
             </table>
+            </div>
+            <ListPager page={pageSafe} pageSize={PAGE_SIZE} total={filteredUsers.length} onPage={setPage} />
           </div>
         )}
       </div>
-
-      {!isLoading && filteredUsers.length > 0 && (
-        <ListPager page={pageSafe} pageSize={PAGE_SIZE} total={filteredUsers.length} onPage={setPage} />
-      )}
 
       {/* Account Provisioning Modal */}
       {showCreateModal && (

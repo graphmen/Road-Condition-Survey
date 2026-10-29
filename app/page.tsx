@@ -7,6 +7,7 @@ import LeftNav, { type NavModule } from "@/components/panels/LeftNav";
 import InnerPanel from "@/components/panels/InnerPanel";
 import RightPanel from "@/components/panels/RightPanel";
 import FullPageModule from "@/components/panels/FullPageModule";
+import { readSettingsSectionFromUrl } from "@/components/panels/SettingsPage";
 import LoginModal from "@/components/LoginModal";
 import FeatureDetailModal from "@/components/FeatureDetailModal";
 import MapErrorBoundary from "@/components/MapErrorBoundary";
@@ -117,6 +118,17 @@ export default function Home() {
     setToast({ message: "You have been signed out.", type: "info" });
   };
 
+  // Settings refresh: reload role and scope from the server; a rejected token signs out
+  const handleRefreshProfile = async () => {
+    const user = await validateStoredSession();
+    if (!user) {
+      handleSignOut();
+      return;
+    }
+    setCurrentUser(user);
+    setToast({ message: "Account details reloaded.", type: "success" });
+  };
+
   // Automatic 15-minute inactivity session timeout
   useInactivityTimeout({
     enabled: isAuthenticated === true,
@@ -180,7 +192,10 @@ export default function Home() {
     if (isAuthenticated !== true) return;
     if (navHydrated) return;
 
-    const stored = parseStoredNavModule(sessionStorage.getItem(NAV_STORAGE_KEY));
+    // A ?section= link opens Settings even in a fresh tab
+    const stored = readSettingsSectionFromUrl()
+      ? "settings"
+      : parseStoredNavModule(sessionStorage.getItem(NAV_STORAGE_KEY));
     let next: NavModule | null = stored;
     if (next === "users" && !canManageUsers(currentUser)) next = null;
     if (next === "approvals" && !canReviewDeletions(currentUser)) next = null;
@@ -570,6 +585,7 @@ export default function Home() {
               currentUser={currentUser}
               onNavSelect={handleNavSelect}
               onSignOut={handleSignOut}
+              onRefreshProfile={handleRefreshProfile}
             />
           )}
         </div>

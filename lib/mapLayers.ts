@@ -48,6 +48,14 @@ export interface OverlayGroupDef {
 
 export const GEOSERVER_WORKSPACE = "road_condition";
 
+/** Public GeoServer origin, including the /geoserver path. Vercel sets this at build time. */
+const configuredGeoserverUrl = process.env.NEXT_PUBLIC_GEOSERVER_URL;
+export const GEOSERVER_BASE_URL = (
+  configuredGeoserverUrl && configuredGeoserverUrl.trim()
+    ? configuredGeoserverUrl.trim()
+    : "http://localhost:8080/geoserver"
+).replace(/\/$/, "");
+
 export const BASEMAPS: Record<BasemapId, BasemapDef> = {
   hybrid: {
     id: "hybrid",
@@ -113,7 +121,7 @@ export const OVERLAY_GROUPS: OverlayGroupDef[] = [
     items: [
       { key: "culvert", label: "Culverts", emoji: "🕳️", geoserverLayer: `${GEOSERVER_WORKSPACE}:survey_culverts` },
       { key: "piped_causeway", label: "Piped Causeways", emoji: "🌁", geoserverLayer: `${GEOSERVER_WORKSPACE}:survey_piped_causeways` },
-      { key: "shelvet", label: "Shelverts", emoji: "🧱", geoserverLayer: `${GEOSERVER_WORKSPACE}:survey_shelverts` },
+      { key: "shelvet", label: "Shelverts", emoji: "🧱", geoserverLayer: `${GEOSERVER_WORKSPACE}:survey_shelvets` },
       { key: "grid", label: "Cattle Grids", emoji: "🐄", geoserverLayer: `${GEOSERVER_WORKSPACE}:survey_grids` },
       { key: "catchpit", label: "Catchpits", emoji: "🕳️", geoserverLayer: `${GEOSERVER_WORKSPACE}:survey_catchpits` },
     ],

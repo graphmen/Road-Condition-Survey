@@ -1,3 +1,7 @@
+-- Self-hosted Supabase installs PostGIS in the extensions schema.
+-- A missing schema in search_path is ignored, so this is safe on other servers too.
+SET search_path TO public, extensions;
+
 -- Enable PostGIS extension for spatial queries (LineString, Point, etc.)
 CREATE EXTENSION IF NOT EXISTS postgis;
 
@@ -51,6 +55,7 @@ RETURNS TRIGGER AS $$
 DECLARE
     lat DOUBLE PRECISION;
     lng DOUBLE PRECISION;
+    segment_json JSONB;
 BEGIN
     -- 1. Parse and update geom_point from gps_point string
     IF NEW.gps_point IS NOT NULL AND NEW.gps_point <> '' THEN
@@ -65,13 +70,26 @@ BEGIN
         NEW.geom_point := NULL;
     END IF;
 
-    -- 2. Parse and update geom_segment from segment_geojson
+    -- 2. Parse and update geom_segment from segment_geojson.
+    -- Cached rows store a GeoJSON Feature and coordinates with elevation.
+    -- The column is a 2D LineString, so unwrap the feature and drop the Z value.
     IF NEW.segment_geojson IS NOT NULL AND NEW.segment_geojson <> '' THEN
         BEGIN
-            NEW.geom_segment := ST_SetSRID(ST_GeomFromGeoJSON(NEW.segment_geojson), 4326);
+            segment_json := NEW.segment_geojson::jsonb;
+            IF segment_json->>'type' = 'Feature' THEN
+                segment_json := segment_json->'geometry';
+            END IF;
+            NEW.geom_segment := ST_Force2D(ST_SetSRID(ST_GeomFromGeoJSON(segment_json::text), 4326));
         EXCEPTION WHEN OTHERS THEN
             BEGIN
-                NEW.geom_segment := ST_SetSRID(ST_GeomFromGeoJSON(NEW.raw_data->'road_segment_geojson'), 4326);
+                segment_json := NEW.raw_data->'road_segment_geojson';
+                IF jsonb_typeof(segment_json) = 'string' THEN
+                    segment_json := (segment_json #>> '{}')::jsonb;
+                END IF;
+                IF segment_json->>'type' = 'Feature' THEN
+                    segment_json := segment_json->'geometry';
+                END IF;
+                NEW.geom_segment := ST_Force2D(ST_SetSRID(ST_GeomFromGeoJSON(segment_json::text), 4326));
             EXCEPTION WHEN OTHERS THEN
                 NEW.geom_segment := NULL;
             END;
@@ -997,3 +1015,324 @@ CREATE INDEX IF NOT EXISTS idx_deletion_requests_status ON deletion_requests(sta
 CREATE INDEX IF NOT EXISTS idx_deletion_requests_approver ON deletion_requests(assigned_approver_role);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action);
 
+
+-- GPS accuracy per record (mirrors backend/migrations/add_gps_accuracy.sql)
+DO $$
+DECLARE
+  t TEXT;
+BEGIN
+  FOREACH t IN ARRAY ARRAY[
+    'survey_sealed_roads', 'survey_gravel_roads', 'survey_earth_roads',
+    'survey_bridges', 'survey_footbridges', 'survey_rail_crossings', 'survey_tollgates',
+    'survey_laybys', 'survey_busstops', 'survey_junctions', 'survey_road_ruptures',
+    'survey_road_signs', 'survey_shelvets', 'survey_culverts', 'survey_piped_causeways',
+    'survey_drifts', 'survey_grids', 'survey_catchpits', 'survey_traffic_calming',
+    'survey_traffic_lights', 'survey_streetlights'
+  ]
+  LOOP
+    IF to_regclass('public.' || t) IS NULL THEN
+      CONTINUE;
+    END IF;
+
+    EXECUTE format('ALTER TABLE %I ADD COLUMN IF NOT EXISTS gps_accuracy_m DOUBLE PRECISION', t);
+
+    -- Roads: use the recorded line average
+    IF t IN ('survey_sealed_roads', 'survey_gravel_roads', 'survey_earth_roads') THEN
+      EXECUTE format(
+        'UPDATE %I SET gps_accuracy_m = segment_avg_accuracy
+           WHERE gps_accuracy_m IS NULL AND segment_avg_accuracy > 0', t);
+    END IF;
+
+    -- Everything else (and roads without a line average): 4th value of "lat lng alt acc"
+    EXECUTE format(
+      $q$UPDATE %I
+            SET gps_accuracy_m = split_part(regexp_replace(trim(gps_point), '\s+', ' ', 'g'), ' ', 4)::DOUBLE PRECISION
+          WHERE gps_accuracy_m IS NULL
+            AND gps_point ~ '^\s*\S+\s+\S+\s+\S+\s+[0-9]+(\.[0-9]+)?\s*$'$q$, t);
+  END LOOP;
+END $$;
+
+-- Direct collector write and photo ownership. Grants are in docker/supabase/zz-03-grants.sql.
+-- Direct collector write. Keep the category list in step with categoryToTable
+-- in app/api/roads/route.ts.
+
+CREATE OR REPLACE FUNCTION public.submit_survey(p_record jsonb)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $fn$
+DECLARE
+  claims jsonb;
+  sub text;
+  jwt_role text;
+  survey_key text;
+  category text;
+  target_table text;
+  existing_category text;
+  existing_user text;
+  cleaned jsonb;
+  raw jsonb;
+  photo text;
+  photos jsonb;
+  photo_count integer := 0;
+  photo_pattern text;
+  insert_cols text;
+  update_sets text;
+BEGIN
+  BEGIN
+    claims := current_setting('request.jwt.claims', true)::jsonb;
+  EXCEPTION WHEN OTHERS THEN
+    claims := NULL;
+  END;
+
+  sub := NULLIF(btrim(claims ->> 'sub'), '');
+  jwt_role := claims ->> 'role';
+  -- SECURITY DEFINER makes current_user the owner. The JWT role is the caller.
+  IF jwt_role IS DISTINCT FROM 'authenticated' OR sub IS NULL OR claims ->> 'scope' IS DISTINCT FROM 'collector_write' THEN
+    RAISE EXCEPTION 'Sign in again to send surveys.' USING ERRCODE = '42501';
+  END IF;
+
+  IF p_record IS NULL OR jsonb_typeof(p_record) <> 'object' THEN
+    RAISE EXCEPTION 'The survey could not be read.' USING ERRCODE = '22023';
+  END IF;
+
+  IF octet_length(p_record::text) > 1048576 THEN
+    RAISE EXCEPTION 'This survey is too large. Send photos separately.' USING ERRCODE = '22023';
+  END IF;
+
+  survey_key := p_record ->> 'survey_id';
+  IF survey_key IS NULL OR survey_key !~ '^[A-Za-z0-9_-]{1,100}$' THEN
+    RAISE EXCEPTION 'The survey id can only use letters, numbers, _ or -.' USING ERRCODE = '22023';
+  END IF;
+
+  category := p_record ->> 'asset_category';
+  target_table := CASE category
+    WHEN 'sealed' THEN 'survey_sealed_roads'
+    WHEN 'gravel' THEN 'survey_gravel_roads'
+    WHEN 'earth' THEN 'survey_earth_roads'
+    WHEN 'bridge' THEN 'survey_bridges'
+    WHEN 'footbridge' THEN 'survey_footbridges'
+    WHEN 'rail_crossing' THEN 'survey_rail_crossings'
+    WHEN 'tollgate' THEN 'survey_tollgates'
+    WHEN 'layby' THEN 'survey_laybys'
+    WHEN 'busstop' THEN 'survey_busstops'
+    WHEN 'junction' THEN 'survey_junctions'
+    WHEN 'road_rupture' THEN 'survey_road_ruptures'
+    WHEN 'sign' THEN 'survey_road_signs'
+    WHEN 'shelvet' THEN 'survey_shelvets'
+    WHEN 'culvert' THEN 'survey_culverts'
+    WHEN 'piped_causeway' THEN 'survey_piped_causeways'
+    WHEN 'drift' THEN 'survey_drifts'
+    WHEN 'grid' THEN 'survey_grids'
+    WHEN 'catchpit' THEN 'survey_catchpits'
+    WHEN 'traffic_calming' THEN 'survey_traffic_calming'
+    WHEN 'traffic_lights' THEN 'survey_traffic_lights'
+    WHEN 'streetlight' THEN 'survey_streetlights'
+    ELSE NULL
+  END;
+  IF target_table IS NULL THEN
+    RAISE EXCEPTION 'That survey category is not recognised.' USING ERRCODE = '22023';
+  END IF;
+
+  photo_pattern := '^surveys/' || survey_key || '/[0-9]+\.(jpg|png|webp)$';
+  photo := p_record ->> 'photo';
+  IF photo IS NOT NULL AND btrim(photo) <> '' THEN
+    IF photo !~ photo_pattern THEN
+      RAISE EXCEPTION 'A photo must be stored for this survey.' USING ERRCODE = '22023';
+    END IF;
+    photo_count := 1;
+  END IF;
+
+  photos := p_record -> 'photos';
+  IF photos IS NOT NULL AND jsonb_typeof(photos) <> 'null' THEN
+    IF jsonb_typeof(photos) <> 'array' THEN
+      RAISE EXCEPTION 'A photo must be stored for this survey.' USING ERRCODE = '22023';
+    END IF;
+    IF jsonb_array_length(photos) > 6 THEN
+      RAISE EXCEPTION 'A survey can have at most 6 photos.' USING ERRCODE = '22023';
+    END IF;
+    IF EXISTS (
+      SELECT 1 FROM jsonb_array_elements(photos) AS elem
+      WHERE jsonb_typeof(elem) <> 'string' OR (elem #>> '{}') !~ photo_pattern
+    ) THEN
+      RAISE EXCEPTION 'A photo must be stored for this survey.' USING ERRCODE = '22023';
+    END IF;
+    IF photo_count = 1 AND NOT EXISTS (
+      SELECT 1 FROM jsonb_array_elements_text(photos) AS item WHERE item = photo
+    ) THEN
+      photo_count := jsonb_array_length(photos) + 1;
+    ELSE
+      photo_count := GREATEST(photo_count, jsonb_array_length(photos));
+    END IF;
+    IF photo_count > 6 THEN
+      RAISE EXCEPTION 'A survey can have at most 6 photos.' USING ERRCODE = '22023';
+    END IF;
+  END IF;
+
+  SELECT road_surveys.asset_category, road_surveys.raw_data ->> 'user_id'
+    INTO existing_category, existing_user
+  FROM road_surveys
+  WHERE road_surveys.survey_id = survey_key
+  LIMIT 1;
+
+  IF FOUND THEN
+    IF existing_category IS DISTINCT FROM category THEN
+      RAISE EXCEPTION 'This survey was saved under another category.' USING ERRCODE = '22023';
+    END IF;
+    -- A row with no recorded collector came from the dashboard or an old import: hands off.
+    IF existing_user IS NULL OR btrim(existing_user) = '' OR existing_user IS DISTINCT FROM sub THEN
+      RAISE EXCEPTION 'This survey was recorded by another collector.' USING ERRCODE = '42501';
+    END IF;
+  END IF;
+
+  SELECT COALESCE(jsonb_object_agg(entry.key, entry.value), '{}'::jsonb)
+    INTO cleaned
+  FROM jsonb_each(p_record) AS entry
+  WHERE entry.key NOT IN ('created_at', 'updated_at', 'id')
+    AND entry.key NOT LIKE 'geom%';
+
+  raw := cleaned -> 'raw_data';
+  IF raw IS NULL OR jsonb_typeof(raw) = 'null' THEN
+    raw := '{}'::jsonb;
+  ELSIF jsonb_typeof(raw) = 'string' THEN
+    BEGIN
+      raw := (raw #>> '{}')::jsonb;
+    EXCEPTION WHEN OTHERS THEN
+      raw := '{}'::jsonb;
+    END;
+    IF raw IS NULL OR jsonb_typeof(raw) <> 'object' THEN
+      raw := '{}'::jsonb;
+    END IF;
+  ELSIF jsonb_typeof(raw) <> 'object' THEN
+    raw := '{}'::jsonb;
+  END IF;
+  raw := jsonb_set(raw, '{user_id}', to_jsonb(sub), true);
+  cleaned := jsonb_set(cleaned, '{raw_data}', raw, true);
+  cleaned := jsonb_set(cleaned, '{source}', to_jsonb('mobile_app'::text), true);
+  cleaned := jsonb_set(cleaned, '{survey_id}', to_jsonb(survey_key), true);
+  cleaned := jsonb_set(cleaned, '{asset_category}', to_jsonb(category), true);
+
+  SELECT string_agg(format('%I', column_name), ', ' ORDER BY ordinal_position)
+    INTO insert_cols
+  FROM information_schema.columns
+  WHERE table_schema = 'public'
+    AND table_name = target_table
+    AND is_generated = 'NEVER'
+    AND column_name NOT IN ('created_at', 'updated_at', 'id')
+    AND column_name NOT LIKE 'geom%'
+    AND cleaned ? column_name;
+
+  -- Only the fields that were sent, so a re-sync keeps edits made to other columns.
+  SELECT string_agg(format('%I = EXCLUDED.%I', column_name, column_name), ', ' ORDER BY ordinal_position)
+    INTO update_sets
+  FROM information_schema.columns
+  WHERE table_schema = 'public'
+    AND table_name = target_table
+    AND is_generated = 'NEVER'
+    AND column_name NOT IN ('survey_id', 'created_at', 'updated_at', 'id')
+    AND column_name NOT LIKE 'geom%'
+    AND cleaned ? column_name;
+
+  IF insert_cols IS NULL OR update_sets IS NULL THEN
+    RAISE EXCEPTION 'That survey category is not recognised.' USING ERRCODE = '22023';
+  END IF;
+
+  EXECUTE format(
+    'INSERT INTO public.%I (%s) SELECT %s FROM jsonb_populate_record(NULL::public.%I, $1) ON CONFLICT (survey_id) DO UPDATE SET %s',
+    target_table, insert_cols, insert_cols, target_table, update_sets
+  ) USING cleaned;
+
+  RETURN jsonb_build_object('success', true, 'id', survey_key);
+END;
+$fn$;
+
+REVOKE ALL ON FUNCTION public.submit_survey(jsonb) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.submit_survey(jsonb) TO authenticated, service_role;
+
+
+-- storage-api v1.33.5 writes JWT sub into storage.objects.owner_id (text).
+-- The uuid owner column is set only when sub is a UUID, so collector ids stay in owner_id.
+
+CREATE OR REPLACE FUNCTION public.can_write_survey(survey_id text)
+RETURNS boolean
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $fn$
+DECLARE
+  claims jsonb;
+  sub text;
+  existing_user text;
+BEGIN
+  BEGIN
+    claims := current_setting('request.jwt.claims', true)::jsonb;
+  EXCEPTION WHEN OTHERS THEN
+    RETURN false;
+  END;
+
+  sub := NULLIF(btrim(claims ->> 'sub'), '');
+  IF sub IS NULL OR claims ->> 'scope' IS DISTINCT FROM 'collector_write' THEN
+    RETURN false;
+  END IF;
+  IF survey_id IS NULL OR survey_id !~ '^[A-Za-z0-9_-]{1,100}$' THEN
+    RETURN false;
+  END IF;
+
+  SELECT road_surveys.raw_data ->> 'user_id'
+    INTO existing_user
+  FROM road_surveys
+  WHERE road_surveys.survey_id = can_write_survey.survey_id
+  LIMIT 1;
+
+  IF NOT FOUND THEN
+    RETURN true;
+  END IF;
+  RETURN existing_user = sub;
+END;
+$fn$;
+
+REVOKE ALL ON FUNCTION public.can_write_survey(text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.can_write_survey(text) TO authenticated, service_role;
+
+-- storage.objects is created by storage-api after the first database boot.
+DO $policies$
+BEGIN
+  IF to_regclass('storage.objects') IS NULL THEN
+    RETURN;
+  END IF;
+  EXECUTE 'DROP POLICY IF EXISTS survey_photos_insert ON storage.objects';
+  EXECUTE 'DROP POLICY IF EXISTS survey_photos_update ON storage.objects';
+  EXECUTE 'DROP POLICY IF EXISTS survey_photos_select ON storage.objects';
+  EXECUTE $sql$CREATE POLICY survey_photos_insert ON storage.objects
+    FOR INSERT TO authenticated
+    WITH CHECK (
+      bucket_id = 'survey-photos'
+      AND (current_setting('request.jwt.claims', true)::jsonb ->> 'scope') = 'collector_write'
+      AND name ~ '^surveys/[A-Za-z0-9_-]{1,100}/[0-9]+\.(jpg|png|webp)$'
+      AND public.can_write_survey(split_part(name, '/', 2))
+    )$sql$;
+  EXECUTE $sql$CREATE POLICY survey_photos_update ON storage.objects
+    FOR UPDATE TO authenticated
+    USING (
+      bucket_id = 'survey-photos'
+      AND (current_setting('request.jwt.claims', true)::jsonb ->> 'scope') = 'collector_write'
+      AND owner_id = (current_setting('request.jwt.claims', true)::jsonb ->> 'sub')
+    )
+    WITH CHECK (
+      bucket_id = 'survey-photos'
+      AND (current_setting('request.jwt.claims', true)::jsonb ->> 'scope') = 'collector_write'
+      AND name ~ '^surveys/[A-Za-z0-9_-]{1,100}/[0-9]+\.(jpg|png|webp)$'
+      AND public.can_write_survey(split_part(name, '/', 2))
+      AND owner_id = (current_setting('request.jwt.claims', true)::jsonb ->> 'sub')
+    )$sql$;
+  EXECUTE $sql$CREATE POLICY survey_photos_select ON storage.objects
+    FOR SELECT TO authenticated
+    USING (
+      bucket_id = 'survey-photos'
+      AND (current_setting('request.jwt.claims', true)::jsonb ->> 'scope') = 'collector_write'
+      AND owner_id = (current_setting('request.jwt.claims', true)::jsonb ->> 'sub')
+    )$sql$;
+END
+$policies$;

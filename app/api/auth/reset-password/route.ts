@@ -9,8 +9,9 @@ import {
   findUserById,
   stripSecrets,
   updateUserById,
-  isSuperAdmin,
 } from "@/lib/auth/usersStore";
+import { canResetUserPassword } from "@/components/helpers";
+import { appendAuditLog } from "@/lib/auth/auditLog";
 
 /** Master Admin / Super Admin resets another user's password. */
 export async function POST(request: Request) {
@@ -35,12 +36,8 @@ export async function POST(request: Request) {
       return NextResponse.json({ success: false, error: "User not found" }, { status: 404 });
     }
 
-    if (target.is_super_admin && !isSuperAdmin(caller)) {
-      return forbidden("Only the Super Master Admin can reset this account.");
-    }
-
-    if (target.role === "master_admin" && !isSuperAdmin(caller) && caller.role !== "master_admin") {
-      return forbidden("Insufficient privileges to reset a Master Admin account.");
+    if (!canResetUserPassword(caller, target)) {
+      return forbidden("You cannot reset the password for this account.");
     }
 
     const temp = new_password ? String(new_password) : generateTempPassword();
@@ -51,9 +48,21 @@ export async function POST(request: Request) {
       );
     }
 
+    // A reset also ends every session the old password opened
+    const now = new Date().toISOString();
     updateUserById(target.id, {
       password_hash: hashPassword(temp),
       must_change_password: true,
+      updated_at: now,
+      sessions_revoked_at: now,
+    });
+
+    appendAuditLog({
+      user_id: caller.id,
+      user_role: caller.role,
+      action: "USER_PASSWORD_RESET",
+      target_id: target.id,
+      target_table: "users",
     });
 
     return NextResponse.json({

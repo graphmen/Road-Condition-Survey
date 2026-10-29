@@ -1,0 +1,4 @@
+gradle.beforeProject { project ->
+    project.buildscript.repositories.mavenLocal()
+    project.repositories.mavenLocal()
+}

@@ -7,6 +7,8 @@ import "leaflet/dist/leaflet.css";
 import "leaflet-textpath";
 import { MapPin, Navigation, Square, Plus, CheckCircle2, Activity, Gauge, Clock, Wifi, Pause, Play, MapPinned, Camera } from "lucide-react";
 import { assetUrl } from "../lib/assets";
+import { bearingFromThreePoints, chooseSnappedPoint, haversine, indexRoads, roadsNearPoint } from "../lib/roadSnap";
+import type { RoadIndex, RoadSnapFeature } from "../lib/roadSnap";
 import { disableScreenAwake, enableScreenAwake } from "../lib/screenAwake";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -115,10 +117,10 @@ function readInitialSegmentState(existingGeometry?: SegmentGeometry | null): {
 const SESSION_PERSIST_EVERY_N = 2; // persist frequently so pause never loses recent points
 const MIN_DISTANCE_M = 2;        // denser sampling for better line fidelity
 const AUTO_ADD_INTERVAL_MS = 2500; // slightly more sensitive auto-sampling
-/** After pause→point, ignore GPS until back near the last line vertex. */
-const RESUME_JOIN_MAX_M = 12;
 /** Ignore auto GPS that sits on a mid-route point asset. */
 const POINT_EXCLUDE_M = 15;
+/** After Resume Line, snap onto the road locked before the pause from this far (normal snapping is 10 m). */
+const RESUME_SNAP_MAX_M = 20;
 
 type ExcludePoint = { lat: number; lng: number };
 
@@ -130,6 +132,18 @@ function readSessionExcludePoints(): ExcludePoint[] {
     return Array.isArray(sess.excludePoints) ? sess.excludePoints : [];
   } catch {
     return [];
+  }
+}
+
+/** Road the line was locked to when the session was last saved, so a remount after a pause keeps it. */
+function readSessionLockedSnapId(): string | null {
+  try {
+    const raw = localStorage.getItem(SEGMENT_SESSION_KEY);
+    if (!raw) return null;
+    const sess = JSON.parse(raw);
+    return typeof sess.lockedSnapId === "string" ? sess.lockedSnapId : null;
+  } catch {
+    return null;
   }
 }
 
@@ -150,18 +164,6 @@ export function appendPausedLineExcludePoint(lat: number, lng: number) {
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
-
-function haversine(lat1: number, lng1: number, lat2: number, lng2: number): number {
-  const R = 6371000;
-  const φ1 = (lat1 * Math.PI) / 180;
-  const φ2 = (lat2 * Math.PI) / 180;
-  const Δφ = ((lat2 - lat1) * Math.PI) / 180;
-  const Δλ = ((lng2 - lng1) * Math.PI) / 180;
-  const a =
-    Math.sin(Δφ / 2) ** 2 +
-    Math.cos(φ1) * Math.cos(φ2) * Math.sin(Δλ / 2) ** 2;
-  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-}
 
 function totalDistance(pts: SegmentPoint[]): number {
   let d = 0;
@@ -204,93 +206,6 @@ function getLineStringBBox(coordinates: number[][]): [number, number, number, nu
     if (lat > maxLat) maxLat = lat;
   }
   return [minLon, minLat, maxLon, maxLat];
-}
-
-// Snapping Math Engine Helpers
-function projectPointOnSegment(
-  p: { lat: number; lng: number },
-  a: [number, number], // [lng, lat]
-  b: [number, number]  // [lng, lat]
-): { lat: number; lng: number } {
-  const A_lng = a[0];
-  const A_lat = a[1];
-  const B_lng = b[0];
-  const B_lat = b[1];
-
-  const dLat = B_lat - A_lat;
-  const dLng = B_lng - A_lng;
-
-  if (dLat === 0 && dLng === 0) {
-    return { lat: A_lat, lng: A_lng };
-  }
-
-  let t = ((p.lat - A_lat) * dLat + (p.lng - A_lng) * dLng) / (dLat * dLat + dLng * dLng);
-  t = Math.max(0, Math.min(1, t)); // clamp to segment bounds
-
-  return {
-    lat: A_lat + t * dLat,
-    lng: A_lng + t * dLng
-  };
-}
-
-function findClosestSnappedPoint(
-  lat: number,
-  lng: number,
-  roads: any[],
-  maxDistMeters: number = 50
-): { lat: number; lng: number; dist: number; roadName: string } | null {
-  if (!roads || roads.length === 0) return null;
-
-  let bestPoint: { lat: number; lng: number } | null = null;
-  let bestDist = Infinity;
-  let bestRoadName = "Unnamed Road";
-
-  const buffer = 0.002; // bounding box buffer (approx 220m)
-
-  for (let i = 0; i < roads.length; i++) {
-    const road = roads[i];
-    if (!road.bbox) continue;
-
-    const [minLon, minLat, maxLon, maxLat] = road.bbox;
-    if (
-      lng < minLon - buffer ||
-      lng > maxLon + buffer ||
-      lat < minLat - buffer ||
-      lat > maxLat + buffer
-    ) {
-      continue;
-    }
-
-    const coords = road.geometry?.coordinates;
-    if (!coords || coords.length < 2) continue;
-
-    const roadName = road.properties?.name || "Existing Road";
-
-    for (let j = 0; j < coords.length - 1; j++) {
-      const ptA = coords[j];
-      const ptB = coords[j + 1];
-
-      const projected = projectPointOnSegment({ lat, lng }, ptA, ptB);
-      const dist = haversine(lat, lng, projected.lat, projected.lng);
-
-      if (dist < bestDist) {
-        bestDist = dist;
-        bestPoint = projected;
-        bestRoadName = roadName;
-      }
-    }
-  }
-
-  if (bestPoint && bestDist <= maxDistMeters) {
-    return {
-      lat: bestPoint.lat,
-      lng: bestPoint.lng,
-      dist: bestDist,
-      roadName: bestRoadName
-    };
-  }
-
-  return null;
 }
 
 // ─── Component ────────────────────────────────────────────────────────────────
@@ -363,8 +278,6 @@ export function SegmentTracker({
   }, [onRecordingStateChange]);
 
   const lastAutoAddRef = useRef<number>(0);
-  const debugResumeAtRef = useRef(0);
-  const resumeJoinRef = useRef(false);
   const excludePointsRef = useRef<ExcludePoint[]>(readSessionExcludePoints());
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const mapContainerRef = useRef<HTMLDivElement>(null);
@@ -374,6 +287,10 @@ export function SegmentTracker({
   const startMarkerRef = useRef<L.CircleMarker | null>(null);
   const pointsRef = useRef<SegmentPoint[]>(initial.points);
   const offlineRoadsDataRef = useRef<any>(null);
+  const offlineRoadsIndexRef = useRef<RoadIndex | null>(null);
+  const lockedSnapIdRef = useRef<string | null>(readSessionLockedSnapId());
+  /** True from Resume Line until a point lands on the locked road again. */
+  const resumeSnapRef = useRef(false);
   const offlineRoadsLayerRef = useRef<L.LayerGroup | null>(null);
   const limitAutoEndTriggeredRef = useRef(false);
   const endSegmentRef = useRef<
@@ -406,23 +323,16 @@ export function SegmentTracker({
         phase: sessionPhase,
         savedAt: Date.now(),
         excludePoints: readSessionExcludePoints(),
+        lockedSnapId: lockedSnapIdRef.current,
       };
       localStorage.setItem(SEGMENT_SESSION_KEY, JSON.stringify(session));
-      // #region agent log
-      {
-        const last = pts[pts.length - 1];
-        const sinceResume = debugResumeAtRef.current > 0 ? Date.now() - debugResumeAtRef.current : -1;
-        if (sessionPhase === "paused" || (sinceResume >= 0 && sinceResume < 20000)) {
-          fetch('http://127.0.0.1:7881/ingest/63c8d1b8-da33-490e-a74c-51bee6811989',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'5deffd'},body:JSON.stringify({sessionId:'5deffd',runId:'pre-fix',hypothesisId:'B',location:'SegmentTracker.tsx:persistSession',message:'session persisted',data:{phase:sessionPhase,count:pts.length,last:last?{lat:last.lat,lng:last.lng}:null,sinceResume},timestamp:Date.now()})}).catch(()=>{});
-        }
-      }
-      // #endregion
     } catch (e) {
       console.warn("Failed to persist GPS session:", e);
     }
   }, [roadLabel]);
 
   const clearSession = useCallback(() => {
+    lockedSnapIdRef.current = null;
     try {
       localStorage.removeItem(SEGMENT_SESSION_KEY);
       localStorage.removeItem(PAUSED_ROAD_CONTEXT_KEY);
@@ -473,18 +383,11 @@ export function SegmentTracker({
         // Auto-resume path after returning from point-asset collection
         setPhase("tracking");
         phaseRef.current = "tracking";
-        debugResumeAtRef.current = Date.now();
         lastAutoAddRef.current = Date.now();
         excludePointsRef.current = readSessionExcludePoints();
-        resumeJoinRef.current = excludePointsRef.current.length > 0;
+        resumeSnapRef.current = true;
         void enableScreenAwake();
         persistSession(restoredPoints, startTimeRef.current, trackingModeRef.current, "tracking");
-        // #region agent log
-        {
-          const last = restoredPoints[restoredPoints.length - 1];
-          fetch('http://127.0.0.1:7881/ingest/63c8d1b8-da33-490e-a74c-51bee6811989',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'5deffd'},body:JSON.stringify({sessionId:'5deffd',runId:'post-fix',hypothesisId:'D',location:'SegmentTracker.tsx:autoResume',message:'auto-resume started watching',data:{count:restoredPoints.length,last:last?{lat:last.lat,lng:last.lng}:null,lastAutoAddRef:lastAutoAddRef.current,resumeJoin:resumeJoinRef.current,excludeCount:excludePointsRef.current.length},timestamp:Date.now()})}).catch(()=>{});
-        }
-        // #endregion
         if (reconnectTrackingRef.current) reconnectTrackingRef.current(restoredPoints.length);
       }, 500);
     }
@@ -542,12 +445,15 @@ export function SegmentTracker({
       })
       .then((data) => {
         if (data && data.features) {
-          data.features.forEach((f: any) => {
-            if (f.geometry && f.geometry.coordinates) {
-              f.bbox = getLineStringBBox(f.geometry.coordinates);
+          data.features.forEach((f: any, i: number) => {
+            f.snapId = String(i);
+            const coords = f.geometry?.coordinates;
+            if (f.geometry?.type === "LineString" && Array.isArray(coords) && typeof coords[0]?.[0] === "number") {
+              f.bbox = getLineStringBBox(coords);
             }
           });
           offlineRoadsDataRef.current = data.features;
+          offlineRoadsIndexRef.current = indexRoads(data.features);
           console.log(`Loaded ${data.features.length} offline roads successfully`);
         }
       })
@@ -633,21 +539,24 @@ export function SegmentTracker({
           }
         }
 
-        // Cap rendering at 400 features for optimal performance
-        const sliced = visibleFeatures.slice(0, 400);
+        const center = map.getCenter();
+        visibleFeatures.sort((a, b) => {
+          const aLon = (a.bbox[0] + a.bbox[2]) / 2;
+          const aLat = (a.bbox[1] + a.bbox[3]) / 2;
+          const bLon = (b.bbox[0] + b.bbox[2]) / 2;
+          const bLat = (b.bbox[1] + b.bbox[3]) / 2;
+          const aDist = (aLon - center.lng) ** 2 + (aLat - center.lat) ** 2;
+          const bDist = (bLon - center.lng) ** 2 + (bLat - center.lat) ** 2;
+          return aDist - bDist;
+        });
+        const sliced = visibleFeatures.slice(0, 800);
 
         if (sliced.length > 0) {
+          offlineLayerGroup.addLayer(L.geoJSON(sliced as any, {
+            style: () => ({ color: "#ffffff", weight: 7, opacity: 0.35, fill: false }),
+          }));
           const geoJsonLayer = L.geoJSON(sliced as any, {
-            style: (feature) => {
-              const h = feature?.properties?.highway;
-              let color = "#eab308"; // yellow for primary
-              let weight = 3.5;
-              if (h === "motorway" || h === "trunk") {
-                color = "#f97316"; // orange for major highway
-                weight = 5;
-              }
-              return { color, weight, opacity: 0.75, fill: false };
-            },
+            style: () => ({ color: "#ffd100", weight: 4, opacity: 0.55, fill: false }),
             onEachFeature: (feature, layer) => {
               const name = feature.properties?.name;
               if (name && zoom >= 15) {
@@ -779,8 +688,38 @@ export function SegmentTracker({
     }
 
     let finalPos = { ...pos };
+    let snapped: ReturnType<typeof chooseSnappedPoint> = null;
     if (snapToRoads && offlineRoadsDataRef.current) {
-      const snapped = findClosestSnappedPoint(pos.lat, pos.lng, offlineRoadsDataRef.current, 50);
+      const rawOf = (point: SegmentPoint) => ({
+        lat: point.orig_lat ?? point.lat,
+        lng: point.orig_lng ?? point.lng,
+      });
+      const hasTrend = current.length >= 2;
+      const travelBearing = hasTrend
+        ? bearingFromThreePoints([
+            rawOf(current[current.length - 2]),
+            rawOf(current[current.length - 1]),
+            { lat: pos.lat, lng: pos.lng },
+          ])
+        : null;
+      const roads = offlineRoadsIndexRef.current
+        ? roadsNearPoint(offlineRoadsIndexRef.current, pos.lng, pos.lat)
+        : offlineRoadsDataRef.current;
+      const lockedId = lockedSnapIdRef.current;
+      if (resumeSnapRef.current && lockedId) {
+        // Rejoin the road the line was on before the pause; the trend across the gap is not reliable
+        snapped = chooseSnappedPoint(pos.lat, pos.lng, roads.filter((road: RoadSnapFeature) => road.snapId === lockedId), {
+          maxDistMeters: RESUME_SNAP_MAX_M,
+        });
+        if (!snapped) {
+          setStatusMsg(`▶ More than ${RESUME_SNAP_MAX_M} m from the paused road — point kept unsnapped`);
+        }
+      } else {
+        snapped = chooseSnappedPoint(pos.lat, pos.lng, roads, {
+          lockedSnapId: hasTrend ? lockedId : null,
+          travelBearing,
+        });
+      }
       if (snapped) {
         finalPos.orig_lat = pos.lat;
         finalPos.orig_lng = pos.lng;
@@ -796,37 +735,26 @@ export function SegmentTracker({
     if (!isManual) {
       if (current.length > 0) {
         const last = current[current.length - 1];
+        // After a resume the first fix joins the line wherever the collector is now
         const dist = haversine(last.lat, last.lng, finalPos.lat, finalPos.lng);
-        const distOrig = haversine(last.lat, last.lng, pos.lat, pos.lng);
-        let skipReason: string | null = null;
         const nearExclude = excludePointsRef.current.some(
           (ex) =>
             haversine(pos.lat, pos.lng, ex.lat, ex.lng) < POINT_EXCLUDE_M ||
             haversine(finalPos.lat, finalPos.lng, ex.lat, ex.lng) < POINT_EXCLUDE_M
         );
-        if (nearExclude) skipReason = "exclude-point";
-        else if (resumeJoinRef.current && distOrig > RESUME_JOIN_MAX_M) skipReason = "resume-join";
-        // #region agent log
-        {
-          const _dbgSinceResume = Date.now() - debugResumeAtRef.current;
-          if (debugResumeAtRef.current > 0 && (_dbgSinceResume < 15000 || dist >= 15 || phaseRef.current !== "tracking" || skipReason)) {
-            fetch('http://127.0.0.1:7881/ingest/63c8d1b8-da33-490e-a74c-51bee6811989',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'5deffd'},body:JSON.stringify({sessionId:'5deffd',runId:'post-fix',hypothesisId:'A',location:'SegmentTracker.tsx:addPoint',message:'addPoint candidate',data:{phase:phaseRef.current,isManual,distM:Math.round(dist*10)/10,distOrigM:Math.round(distOrig*10)/10,accepted:!skipReason&&dist>=MIN_DISTANCE_M,skipReason,from:{lat:last.lat,lng:last.lng},to:{lat:finalPos.lat,lng:finalPos.lng},prevCount:current.length,msSinceResume:_dbgSinceResume,resumeJoin:resumeJoinRef.current},timestamp:Date.now()})}).catch(()=>{});
-          }
-        }
-        // #endregion
-        if (skipReason) {
-          if (skipReason === "resume-join") {
-            setStatusMsg("▶ Waiting to rejoin the line at the last road point…");
-          }
+        if (nearExclude) {
+          setStatusMsg("▶ Line resumed — points start once you move past the collected point…");
           return false;
         }
-        if (resumeJoinRef.current) resumeJoinRef.current = false;
         if (dist < MIN_DISTANCE_M) return false;
       }
       setAutoAdded((n) => n + 1);
     } else {
       setManualAdded((n) => n + 1);
     }
+
+    if (snapped && current.length >= 2) lockedSnapIdRef.current = snapped.snapId;
+    if (snapped && resumeSnapRef.current) resumeSnapRef.current = false;
 
     setPoints((prev) => {
       // Draw green start marker on first point
@@ -926,6 +854,7 @@ export function SegmentTracker({
 
     setStatusMsg("🛰 Acquiring GPS signal — move outdoors for best accuracy…");
     startTimeRef.current = new Date().toISOString();
+    lockedSnapIdRef.current = null;
     setPoints([]);
     pointsRef.current = [];
     setElapsed(0);
@@ -1026,9 +955,6 @@ export function SegmentTracker({
     setPhase("paused");
     phaseRef.current = "paused";
     void disableScreenAwake();
-    // #region agent log
-    fetch('http://127.0.0.1:7881/ingest/63c8d1b8-da33-490e-a74c-51bee6811989',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'5deffd'},body:JSON.stringify({sessionId:'5deffd',runId:'pre-fix',hypothesisId:'C',location:'SegmentTracker.tsx:pauseSegment',message:'paused line',data:{count:pts.length,last:pts[pts.length-1]?{lat:pts[pts.length-1].lat,lng:pts[pts.length-1].lng}:null,forPointCollect,currentPos:currentPos?{lat:currentPos.lat,lng:currentPos.lng}:null},timestamp:Date.now()})}).catch(()=>{});
-    // #endregion
     setStatusMsg("⏸ Segment paused — GPS points kept. Resume anytime or collect a point asset.");
 
     const info = { pointCount: pts.length, length_m: totalDistance(pts) };
@@ -1052,16 +978,12 @@ export function SegmentTracker({
       setCurrentAcc(last.acc);
     }
     lastAutoAddRef.current = Date.now();
-    debugResumeAtRef.current = Date.now();
     excludePointsRef.current = readSessionExcludePoints();
-    resumeJoinRef.current = excludePointsRef.current.length > 0;
+    resumeSnapRef.current = true;
     setPhase("tracking");
     phaseRef.current = "tracking";
     void enableScreenAwake();
     persistSession(pts, startTimeRef.current, trackingModeRef.current, "tracking");
-    // #region agent log
-    fetch('http://127.0.0.1:7881/ingest/63c8d1b8-da33-490e-a74c-51bee6811989',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'5deffd'},body:JSON.stringify({sessionId:'5deffd',runId:'post-fix',hypothesisId:'A',location:'SegmentTracker.tsx:resumeSegment',message:'manual resume',data:{count:pts.length,last:last?{lat:last.lat,lng:last.lng}:null,lastAutoAddRef:lastAutoAddRef.current,resumeJoin:resumeJoinRef.current,excludeCount:excludePointsRef.current.length},timestamp:Date.now()})}).catch(()=>{});
-    // #endregion
     setStatusMsg("▶ Resuming segment recording from last point…");
     await reconnectTracking(pts.length);
   };
@@ -1461,6 +1383,10 @@ export function SegmentTracker({
             background: "#0d1117",
           }}
         />
+        <p style={{ fontSize: "10px", color: "var(--text-muted)", margin: 0, display: "flex", alignItems: "center", gap: "8px" }}>
+          <span style={{ width: "22px", height: "4px", borderRadius: "2px", background: "rgba(255, 209, 0, 0.55)", boxShadow: "0 0 0 2px rgba(255,255,255,0.35)", flexShrink: 0 }} />
+          Yellow line is in the snap file. On a gray street, turn snapping off.
+        </p>
 
         {/* Stats Grid */}
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: "8px" }}>
