@@ -3,6 +3,7 @@ import type { UserProfile, UserRole } from "@/components/helpers";
 import { canProvisionRole, isSuperAdmin } from "@/components/helpers";
 import {
   authenticateRequest,
+  authFailure,
   unauthorized,
   forbidden,
 } from "@/lib/auth/requestAuth";
@@ -11,8 +12,9 @@ import {
   hashPassword,
 } from "@/lib/auth/password";
 import {
-  getUsersStore,
-  writeUsersStore,
+  createUser,
+  isUserAlreadyExists,
+  listUsers,
   stripSecrets,
   provisionableRoles,
   type StoredUser,
@@ -42,23 +44,36 @@ function scopeUsersForCaller(allUsers: StoredUser[], caller: UserProfile): UserP
 
 /** GET /api/users — List users (authenticated, scoped) */
 export async function GET(request: Request) {
-  const auth = authenticateRequest(request);
-  if (!auth) return unauthorized();
+  try {
+    const auth = await authenticateRequest(request);
+    if (!auth) return unauthorized();
 
-  const allUsers = getUsersStore();
-  const scopedUsers = scopeUsersForCaller(allUsers, auth.user);
+    const allUsers = await listUsers();
+    const scopedUsers = scopeUsersForCaller(allUsers, auth.user);
 
-  return NextResponse.json({
-    success: true,
-    count: scopedUsers.length,
-    users: scopedUsers,
-    provisionable_roles: provisionableRoles(auth.user),
-  });
+    return NextResponse.json({
+      success: true,
+      count: scopedUsers.length,
+      users: scopedUsers,
+      provisionable_roles: provisionableRoles(auth.user),
+    });
+  } catch (error) {
+    const down = authFailure(error);
+    if (down) return down;
+    throw error;
+  }
 }
 
 /** POST /api/users — Provision a new account with temporary password */
 export async function POST(request: Request) {
-  const auth = authenticateRequest(request);
+  let auth;
+  try {
+    auth = await authenticateRequest(request);
+  } catch (error) {
+    const down = authFailure(error);
+    if (down) return down;
+    throw error;
+  }
   if (!auth) return unauthorized();
 
   try {
@@ -91,7 +106,7 @@ export async function POST(request: Request) {
       return forbidden("Only Master Admin can register ICT team members.");
     }
 
-    const allUsers = getUsersStore();
+    const allUsers = await listUsers();
     if (allUsers.some((u) => u.email.toLowerCase() === String(email).trim().toLowerCase())) {
       return NextResponse.json({ success: false, error: "User with this email already exists" }, { status: 400 });
     }
@@ -113,14 +128,13 @@ export async function POST(request: Request) {
       created_at: new Date().toISOString(),
     };
 
-    allUsers.push(newUser);
-    writeUsersStore(allUsers);
+    const saved = await createUser(newUser);
 
-    appendAuditLog({
+    await appendAuditLog({
       user_id: auth.user.id,
       user_role: auth.user.role,
       action: "USER_CREATED",
-      target_id: newUser.id,
+      target_id: saved.id,
       target_table: "users",
       details: { role: newUser.role },
     });
@@ -128,10 +142,15 @@ export async function POST(request: Request) {
     return NextResponse.json({
       success: true,
       message: "Account created successfully",
-      user: stripSecrets(newUser),
+      user: stripSecrets(saved),
       temporary_password: tempPassword,
     });
   } catch (e: unknown) {
+    const down = authFailure(e);
+    if (down) return down;
+    if (isUserAlreadyExists(e)) {
+      return NextResponse.json({ success: false, error: "User with this email already exists" }, { status: 400 });
+    }
     const msg = e instanceof Error ? e.message : "Failed to create user";
     return NextResponse.json({ success: false, error: msg }, { status: 500 });
   }

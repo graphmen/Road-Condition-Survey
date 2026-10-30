@@ -22,6 +22,7 @@ export type OverlayLayerKey =
   | "traffic_calming"
   | "traffic_lights"
   | "streetlight"
+  | "road_network"
   | "unknown";
 
 export interface BasemapDef {
@@ -146,6 +147,13 @@ export const OVERLAY_GROUPS: OverlayGroupDef[] = [
       { key: "streetlight", label: "Streetlights", emoji: "💡", geoserverLayer: `${GEOSERVER_WORKSPACE}:survey_streetlights` },
     ],
   },
+  {
+    id: "network",
+    label: "Road network",
+    items: [
+      { key: "road_network", label: "National road lines", emoji: "🗺️", geoserverLayer: `${GEOSERVER_WORKSPACE}:ref_road_network` },
+    ],
+  },
 ];
 
 export const ALL_OVERLAY_KEYS: OverlayLayerKey[] = [
@@ -154,7 +162,7 @@ export const ALL_OVERLAY_KEYS: OverlayLayerKey[] = [
 ];
 
 export const INITIAL_VISIBLE_LAYERS: Record<string, boolean> = Object.fromEntries(
-  ALL_OVERLAY_KEYS.map((key) => [key, true])
+  ALL_OVERLAY_KEYS.map((key) => [key, key !== "road_network"])
 );
 
 export function countByLayer(records: any[], getCategoryKey: (r: any) => string): Record<string, number> {

@@ -16,6 +16,7 @@ import {
   getMobileUser,
   getMobileAuthToken,
   clearMobileAuth,
+  mobileAuthFetch,
   validateMobileSession,
   MOBILE_ROLE_LABELS,
   type MobileUserProfile,
@@ -5921,9 +5922,12 @@ export default function App() {
                       setIsTestingConnection(true);
                       let connectionNote: string;
                       try {
-                        const res = await fetch(`${serverUrl}/api/roads?counts=1`, { method: "GET" });
+                        const res = await mobileAuthFetch(serverUrl, "/api/roads?counts=1", { method: "GET" });
                         const data = res.ok ? await res.json().catch(() => null) : null;
-                        if (data && data.source === "server" && !data.fallback) {
+                        if (res.status === 401) {
+                          setConnectionStatus("online");
+                          connectionNote = "Server is up. Sign in to load surveys.";
+                        } else if (data && data.source === "server" && !data.fallback) {
                           setConnectionStatus("online");
                           connectionNote = "Connection Successful!";
                         } else if (data) {

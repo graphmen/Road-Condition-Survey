@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { hashPassword } from "@/lib/auth/password";
+import { authFailure } from "@/lib/auth/requestAuth";
 import {
   findUserByEmailOrUsername,
   updateUserById,
@@ -38,7 +39,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const user = findUserByEmailOrUsername(String(email));
+    const user = await findUserByEmailOrUsername(String(email));
     if (!user || !user.is_super_admin) {
       return NextResponse.json(
         { success: false, error: "Super Master Admin account not found for this email." },
@@ -46,7 +47,7 @@ export async function POST(request: Request) {
       );
     }
 
-    updateUserById(user.id, {
+    await updateUserById(user.id, {
       password_hash: hashPassword(String(new_password)),
       must_change_password: false,
     });
@@ -56,6 +57,8 @@ export async function POST(request: Request) {
       message: "Super Master Admin password recovered. Sign in with your new password.",
     });
   } catch (e: unknown) {
+    const down = authFailure(e);
+    if (down) return down;
     const msg = e instanceof Error ? e.message : "Recovery failed";
     return NextResponse.json({ success: false, error: msg }, { status: 500 });
   }

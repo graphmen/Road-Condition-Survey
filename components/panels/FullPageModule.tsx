@@ -9,7 +9,7 @@ import {
   type JunctionFilterLane,
 } from "@/components/helpers";
 import { OVERLAY_GROUPS } from "@/lib/mapLayers";
-import { ZIM_PROVINCES_DISTRICTS } from "@/lib/zimbabwe";
+import { useReferenceData, type ReferenceDocument, type ReferenceVideo } from "@/lib/referenceData";
 import type { NavModule } from "./LeftNav";
 import GalleryPage from "./GalleryPage";
 import AnalyticsPage from "./AnalyticsPage";
@@ -216,7 +216,7 @@ function SurveyDetailDrawer({
     }
     let alive = true;
     setLoadingPhotos(true);
-    fetch(`/api/roads?photoFor=${encodeURIComponent(id)}`)
+    authFetch(`/api/roads?photoFor=${encodeURIComponent(id)}`)
       .then((res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return res.json();
@@ -783,7 +783,7 @@ function recordField(record: any, ...keys: string[]): any {
 function SurveyFormModal({ isOpen, onClose, record, onSave, onToast }: SurveyFormModalProps) {
   const [section, setSection] = useState<string>("sealed");
   const [isSaving, setIsSaving] = useState(false);
-  const [roadName, setRoadName] = useState("A4 Highway (Harare - Masvingo - Beitbridge)");
+  const [roadName, setRoadName] = useState("A4 Highway (Bulawayo - Beitbridge)");
   const [sectionName, setSectionName] = useState("");
   const [chainageFrom, setChainageFrom] = useState("");
   const [chainageTo, setChainageTo] = useState("");
@@ -993,6 +993,7 @@ function SurveyFormModal({ isOpen, onClose, record, onSave, onToast }: SurveyFor
 
   const [province, setProvince] = useState("Harare");
   const [district, setDistrict] = useState("Harare");
+  const places = useReferenceData();
   const [photo, setPhoto] = useState<string | null>(null);
   const [photos, setPhotos] = useState<string[]>([]);
   const [sealedAuthority, setSealedAuthority] = useState("rdc");
@@ -1000,7 +1001,7 @@ function SurveyFormModal({ isOpen, onClose, record, onSave, onToast }: SurveyFor
 
   const handleProvinceChange = (p: string) => {
     setProvince(p);
-    const districts = ZIM_PROVINCES_DISTRICTS[p] || [];
+    const districts = places.districtsByProvince[p] || [];
     setDistrict(districts[0] || "");
   };
 
@@ -1008,7 +1009,7 @@ function SurveyFormModal({ isOpen, onClose, record, onSave, onToast }: SurveyFor
     if (record) {
       const cat = record.asset_category || (record.section === "rsign" ? "sign" : record.section === "culvet" ? "culvert" : record.section) || "sealed";
       setSection(cat);
-      setRoadName(record.road_name || "A4 Highway (Harare - Masvingo - Beitbridge)");
+      setRoadName(record.road_name || "A4 Highway (Bulawayo - Beitbridge)");
       setSectionName(record.section_name || "");
       setChainageFrom(
         recordField(record, "Chainage_from_km_002", "Chainage_From_km", "chainage_from_km") != null
@@ -1219,7 +1220,7 @@ function SurveyFormModal({ isOpen, onClose, record, onSave, onToast }: SurveyFor
       setTrafficCalmingCondition(recordField(record, "traffic_calming_condition") || "good");
     } else {
       setSection("sealed");
-      setRoadName("A4 Highway (Harare - Masvingo - Beitbridge)");
+      setRoadName("A4 Highway (Bulawayo - Beitbridge)");
       setSectionName("");
       setChainageFrom("");
       setChainageTo("");
@@ -1823,10 +1824,10 @@ function SurveyFormModal({ isOpen, onClose, record, onSave, onToast }: SurveyFor
               />
               <datalist id="highway-route-suggestions">
                 <option value="A1 Highway (Harare - Chirundu)" />
-                <option value="A2 Highway (Harare - Nyamapanda)" />
+                <option value="A2 Highway (Harare - Mutare)" />
                 <option value="A3 Highway (Harare - Bulawayo)" />
-                <option value="A4 Highway (Harare - Masvingo - Beitbridge)" />
-                <option value="A5 Highway (Harare - Mutare)" />
+                <option value="A4 Highway (Bulawayo - Beitbridge)" />
+                <option value="A5 Highway (Bulawayo - Plumtree)" />
               </datalist>
             </div>
             <div>
@@ -1853,7 +1854,9 @@ function SurveyFormModal({ isOpen, onClose, record, onSave, onToast }: SurveyFor
             <div>
               <label style={{ display: "block", fontSize: 10, fontWeight: 700, color: "var(--text-muted)", textTransform: "uppercase", marginBottom: 5 }}>Province</label>
               <select value={province} onChange={e => handleProvinceChange(e.target.value)} style={{ width: "100%", padding: "8px 12px", border: "1px solid rgba(0,102,51,0.2)", borderRadius: 8, fontSize: 12, outline: "none", fontFamily: "var(--font-body)", background: "#fff" }}>
-                {Object.keys(ZIM_PROVINCES_DISTRICTS).map(p => (
+                {places.status === "loading" && <option value="">Loading provinces…</option>}
+                {places.status === "error" && <option value="">{places.error}</option>}
+                {places.provinces.map(p => (
                   <option key={p} value={p}>{p}</option>
                 ))}
               </select>
@@ -1861,7 +1864,7 @@ function SurveyFormModal({ isOpen, onClose, record, onSave, onToast }: SurveyFor
             <div>
               <label style={{ display: "block", fontSize: 10, fontWeight: 700, color: "var(--text-muted)", textTransform: "uppercase", marginBottom: 5 }}>District</label>
               <select value={district} onChange={e => setDistrict(e.target.value)} style={{ width: "100%", padding: "8px 12px", border: "1px solid rgba(0,102,51,0.2)", borderRadius: 8, fontSize: 12, outline: "none", fontFamily: "var(--font-body)", background: "#fff" }}>
-                {(ZIM_PROVINCES_DISTRICTS[province] || []).map(d => (
+                {(places.districtsByProvince[province] || []).map(d => (
                   <option key={d} value={d}>{d}</option>
                 ))}
               </select>
@@ -3444,6 +3447,7 @@ function DatabasePage({ onSelectRecord, onRefresh, onToast }: { records?: any[];
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [drawerRecord, setDrawerRecord] = useState<any | null>(null);
   const [viewMode, setViewMode] = useState<"cards" | "table">("cards");
+  const places = useReferenceData();
 
   useEffect(() => {
     const t = window.setTimeout(() => setSearchDebounced(search.trim()), 300);
@@ -3836,7 +3840,9 @@ function DatabasePage({ onSelectRecord, onRefresh, onToast }: { records?: any[];
                 style={{ padding: "6px 10px", border: "1px solid rgba(0,102,51,0.2)", borderRadius: 8, fontSize: 12, outline: "none", background: "#fff", color: "var(--text-secondary)", fontFamily: "var(--font-body)", cursor: "pointer" }}
               >
                 <option value="all">All Provinces</option>
-                {Object.keys(ZIM_PROVINCES_DISTRICTS).map((p) => (
+                {places.status === "loading" && <option value="">Loading provinces…</option>}
+                {places.status === "error" && <option value="">{places.error}</option>}
+                {places.provinces.map((p) => (
                   <option key={p} value={p}>{p}</option>
                 ))}
               </select>
@@ -3850,7 +3856,7 @@ function DatabasePage({ onSelectRecord, onRefresh, onToast }: { records?: any[];
                 style={{ padding: "6px 10px", border: "1px solid rgba(0,102,51,0.2)", borderRadius: 8, fontSize: 12, outline: "none", background: provinceFilter === "all" ? "#f4f6f5" : "#fff", color: "var(--text-secondary)", fontFamily: "var(--font-body)", cursor: provinceFilter === "all" ? "not-allowed" : "pointer" }}
               >
                 <option value="all">All Districts</option>
-                {provinceFilter !== "all" && (ZIM_PROVINCES_DISTRICTS[provinceFilter] || []).map((d) => (
+                {provinceFilter !== "all" && (places.districtsByProvince[provinceFilter] || []).map((d) => (
                   <option key={d} value={d}>{d}</option>
                 ))}
               </select>
@@ -4180,78 +4186,36 @@ export default function FullPageModule({ module, records, onSelectRecord, onClos
 /* ═══════════════════════════════════════════════════════════════════════════
    DOCUMENTS PAGE (MANUALS, GUIDELINES & TECHNICAL DOCUMENTATION LIBRARY)
  ════════════════════════════════════════════════════════════════════════════ */
-interface DocItem {
-  id: string;
-  title: string;
-  filename: string;
-  format: "PDF" | "XLS" | "DOCX" | "PPTX";
-  category: "User Manuals" | "Training Guidelines" | "Contracts & Proposals" | "Equipment Specs" | "Technical Specifications";
-  size: string;
-  date: string;
-  description: string;
-}
-
-interface VideoItem {
-  id: string;
-  title: string;
-  description: string;
-  src: string;
-  duration: string;
-  thumbnail?: string;
-  chapters: { time: string; label: string }[];
-}
-
-const VIDEO_TUTORIALS: VideoItem[] = [
-  {
-    id: "vid-1",
-    title: "Complete Dashboard Walkthrough",
-    description: "A full end-to-end tour of the Zimbabwe Roads Condition Dashboard — covering the interactive map, asset browsing, analytics, reporting, and the document library.",
-    src: "/videos/dashboard-walkthrough.webp",
-    duration: "~5 min",
-    chapters: [
-      { time: "0:00", label: "Introduction & Overview" },
-      { time: "0:30", label: "Assets & Interactive Map" },
-      { time: "1:15", label: "Highways Module" },
-      { time: "2:00", label: "Analytics & Charts" },
-      { time: "2:45", label: "Survey & Database" },
-      { time: "3:30", label: "Reports & Export" },
-      { time: "4:15", label: "Documents Library" },
-    ]
-  }
-];
-
-const DOCUMENT_REPOSITORY: DocItem[] = [
-  {
-    id: "doc-1",
-    title: "Operational Manual - Visual Road Condition & Inventory F1",
-    filename: "Operational_Manual_Visual_Road_Condition_Inventory_F1.pdf",
-    format: "PDF",
-    category: "User Manuals",
-    size: "865 KB",
-    date: "2026-09-30",
-    description: "Official operational field manual for visual road condition assessment, defect scoring guidelines, and asset inventory recording."
-  },
-  {
-    id: "doc-2",
-    title: "Data Dictionary for ZimRoads v11",
-    filename: "Data_Dictionary_for_ZimRoads_v11.xls",
-    format: "XLS",
-    category: "Technical Specifications",
-    size: "124 KB",
-    date: "2026-09-30",
-    description: "Official data dictionary specification defining attribute schemas, asset field parameters, condition codes, and database validation structures for ZimRoads."
-  }
-];
-
 function DocumentsPage() {
+  const reference = useReferenceData();
+  const videos = reference.videos;
+  const documents = reference.documents;
   const [search, setSearch] = useState("");
   const [catFilter, setCatFilter] = useState("all");
   const [formatFilter, setFormatFilter] = useState("all");
-  const [previewDoc, setPreviewDoc] = useState<DocItem | null>(null);
-  const [activeVideo, setActiveVideo] = useState<VideoItem>(VIDEO_TUTORIALS[0]);
+  const [previewDoc, setPreviewDoc] = useState<ReferenceDocument | null>(null);
+  const [activeVideo, setActiveVideo] = useState<ReferenceVideo | null>(null);
   const [videoTab, setVideoTab] = useState<"tutorials" | "docs">("tutorials");
+  const shown = activeVideo ?? videos[0] ?? null;
+  const player: ReferenceVideo = shown || { id: "", title: "No video published", description: "", src: "", duration: "", chapters: [] };
 
-  const filtered = DOCUMENT_REPOSITORY.filter(d => {
+  useEffect(() => {
+    if (videos[0] && (!activeVideo || !videos.some((video) => video.id === activeVideo.id))) {
+      setActiveVideo(videos[0]);
+    }
+  }, [videos, activeVideo]);
+
+  if (reference.status === "loading") {
+    return <div style={{ padding: 24, color: "var(--text-muted)" }}>Loading the document library…</div>;
+  }
+  if (reference.status === "error") {
+    return <div style={{ padding: 24, color: "#dc2626" }}>{reference.error}</div>;
+  }
+  if (videos.length === 0 && documents.length === 0) {
+    return <div style={{ padding: 24, color: "var(--text-muted)" }}>No documents are published yet.</div>;
+  }
+
+  const filtered = documents.filter(d => {
     if (catFilter !== "all" && d.category !== catFilter) return false;
     if (formatFilter !== "all" && d.format !== formatFilter) return false;
     if (search.trim()) {
@@ -4284,11 +4248,11 @@ function DocumentsPage() {
           </div>
           <div style={{ display: "flex", gap: 10 }}>
             <div style={{ background: "rgba(255,255,255,0.12)", border: "1px solid rgba(255,255,255,0.2)", borderRadius: 10, padding: "8px 16px", textAlign: "center" }}>
-              <div style={{ fontSize: 16, fontWeight: 900, color: "#FFD100" }}>{VIDEO_TUTORIALS.length}</div>
+              <div style={{ fontSize: 16, fontWeight: 900, color: "#FFD100" }}>{videos.length}</div>
               <div style={{ fontSize: 9, fontWeight: 700, color: "rgba(255,255,255,0.65)", textTransform: "uppercase", letterSpacing: "0.5px" }}>Video Tutorials</div>
             </div>
             <div style={{ background: "rgba(255,255,255,0.12)", border: "1px solid rgba(255,255,255,0.2)", borderRadius: 10, padding: "8px 16px", textAlign: "center" }}>
-              <div style={{ fontSize: 16, fontWeight: 900, color: "#FFD100" }}>{DOCUMENT_REPOSITORY.length}</div>
+              <div style={{ fontSize: 16, fontWeight: 900, color: "#FFD100" }}>{documents.length}</div>
               <div style={{ fontSize: 9, fontWeight: 700, color: "rgba(255,255,255,0.65)", textTransform: "uppercase", letterSpacing: "0.5px" }}>Documents</div>
             </div>
           </div>
@@ -4341,13 +4305,13 @@ function DocumentsPage() {
 
               {/* Main Video / Animated Player */}
               <div style={{ background: "#0c140e", borderRadius: 14, overflow: "hidden", boxShadow: "0 12px 40px rgba(0,0,0,0.3)", display: "flex", flexDirection: "column" }}>
-                {activeVideo.src.endsWith(".webp") || activeVideo.src.endsWith(".gif") ? (
+                {player.src.endsWith(".webp") || player.src.endsWith(".gif") ? (
                   <div style={{ position: "relative" }}>
                     <div style={{ minHeight: 360, display: "flex", alignItems: "center", justifyContent: "center", background: "#000" }}>
                       <img
-                        key={activeVideo.src}
-                        src={activeVideo.src}
-                        alt={activeVideo.title}
+                        key={player.src}
+                        src={player.src}
+                        alt={player.title}
                         style={{ width: "100%", height: "auto", display: "block", maxHeight: 520, objectFit: "contain" }}
                       />
                     </div>
@@ -4380,14 +4344,14 @@ function DocumentsPage() {
                         </button>
                       </div>
                       <div style={{ fontSize: 11, color: "rgba(255,255,255,0.75)", fontWeight: 600 }}>
-                        ⏱ Duration: {activeVideo.duration} · High Quality Telemetry Recording
+                        ⏱ Duration: {player.duration} · High Quality Telemetry Recording
                       </div>
                     </div>
                   </div>
                 ) : (
                   <video
-                    key={activeVideo.src}
-                    src={activeVideo.src}
+                    key={player.src}
+                    src={player.src}
                     controls
                     autoPlay={false}
                     style={{ width: "100%", display: "block", borderRadius: 14 }}
@@ -4403,11 +4367,11 @@ function DocumentsPage() {
                 {/* Video info card */}
                 <div style={{ background: "#fff", borderRadius: 12, border: "1px solid var(--border)", padding: 16 }}>
                   <span style={{ background: "rgba(0,102,51,0.1)", color: "#006633", fontSize: 10, fontWeight: 800, padding: "2px 8px", borderRadius: 6, textTransform: "uppercase" }}>Tutorial</span>
-                  <h3 style={{ fontSize: 14, fontWeight: 800, color: "var(--text-primary)", margin: "8px 0 6px 0", lineHeight: 1.3 }}>{activeVideo.title}</h3>
-                  <p style={{ fontSize: 11, color: "var(--text-secondary)", lineHeight: 1.5, margin: "0 0 10px 0" }}>{activeVideo.description}</p>
+                  <h3 style={{ fontSize: 14, fontWeight: 800, color: "var(--text-primary)", margin: "8px 0 6px 0", lineHeight: 1.3 }}>{player.title}</h3>
+                  <p style={{ fontSize: 11, color: "var(--text-secondary)", lineHeight: 1.5, margin: "0 0 10px 0" }}>{player.description}</p>
                   <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                    <span style={{ background: "var(--bg-app)", fontSize: 10, fontWeight: 700, color: "var(--text-secondary)", padding: "3px 8px", borderRadius: 6 }}>⏱ {activeVideo.duration}</span>
-                    <span style={{ background: "var(--bg-app)", fontSize: 10, fontWeight: 700, color: "var(--text-secondary)", padding: "3px 8px", borderRadius: 6 }}>📑 {activeVideo.chapters.length} chapters</span>
+                    <span style={{ background: "var(--bg-app)", fontSize: 10, fontWeight: 700, color: "var(--text-secondary)", padding: "3px 8px", borderRadius: 6 }}>⏱ {player.duration}</span>
+                    <span style={{ background: "var(--bg-app)", fontSize: 10, fontWeight: 700, color: "var(--text-secondary)", padding: "3px 8px", borderRadius: 6 }}>📑 {player.chapters.length} chapters</span>
                   </div>
                 </div>
 
@@ -4415,7 +4379,7 @@ function DocumentsPage() {
                 <div style={{ background: "#fff", borderRadius: 12, border: "1px solid var(--border)", padding: 14, flex: 1 }}>
                   <div style={{ fontSize: 10, fontWeight: 800, color: "var(--text-secondary)", textTransform: "uppercase", letterSpacing: "0.6px", marginBottom: 10 }}>📋 Chapters</div>
                   <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                    {activeVideo.chapters.map((ch, i) => (
+                    {player.chapters.map((ch, i) => (
                       <div
                         key={i}
                         style={{
@@ -4434,18 +4398,18 @@ function DocumentsPage() {
             </div>
 
             {/* Video selector thumbnails (for multiple videos) */}
-            {VIDEO_TUTORIALS.length > 1 && (
+            {videos.length > 1 && (
               <div>
                 <div style={{ fontSize: 12, fontWeight: 800, color: "var(--text-primary)", marginBottom: 12 }}>More Tutorial Videos</div>
                 <div style={{ display: "flex", gap: 14, flexWrap: "wrap" }}>
-                  {VIDEO_TUTORIALS.map(v => (
+                  {videos.map(v => (
                     <div
                       key={v.id}
                       onClick={() => setActiveVideo(v)}
                       style={{
-                        background: activeVideo.id === v.id ? "#006633" : "#fff",
-                        color: activeVideo.id === v.id ? "#fff" : "var(--text-primary)",
-                        border: activeVideo.id === v.id ? "2px solid #006633" : "1px solid var(--border)",
+                        background: player.id === v.id ? "#006633" : "#fff",
+                        color: player.id === v.id ? "#fff" : "var(--text-primary)",
+                        border: player.id === v.id ? "2px solid #006633" : "1px solid var(--border)",
                         borderRadius: 10, padding: "10px 16px", cursor: "pointer", maxWidth: 220,
                         fontSize: 11, fontWeight: 700, transition: "all 0.2s"
                       }}

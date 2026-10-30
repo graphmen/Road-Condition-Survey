@@ -1,5 +1,6 @@
 /**
- * Load public/roads-data.json into the local Docker survey tables.
+ * Load data/roads-cache.json into the local Docker survey tables.
+ * The cache is not served from public/.
  * Prints table names and row counts only.
  */
 import fs from "fs";
@@ -147,7 +148,7 @@ function rowFor(record, table, columns) {
   return row;
 }
 
-const cache = JSON.parse(fs.readFileSync("public/roads-data.json", "utf8"));
+const cache = JSON.parse(fs.readFileSync("data/roads-cache.json", "utf8"));
 const records = cache.records || cache;
 const grouped = new Map();
 let skipped = 0;

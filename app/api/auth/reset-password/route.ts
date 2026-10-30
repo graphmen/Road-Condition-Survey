@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import {
   authenticateRequest,
+  authFailure,
   unauthorized,
   forbidden,
 } from "@/lib/auth/requestAuth";
@@ -15,7 +16,14 @@ import { appendAuditLog } from "@/lib/auth/auditLog";
 
 /** Master Admin / Super Admin resets another user's password. */
 export async function POST(request: Request) {
-  const auth = authenticateRequest(request);
+  let auth;
+  try {
+    auth = await authenticateRequest(request);
+  } catch (error) {
+    const down = authFailure(error);
+    if (down) return down;
+    throw error;
+  }
   if (!auth) return unauthorized();
 
   const caller = auth.user;
@@ -31,7 +39,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ success: false, error: "user_id is required" }, { status: 400 });
     }
 
-    const target = findUserById(String(user_id));
+    const target = await findUserById(String(user_id));
     if (!target) {
       return NextResponse.json({ success: false, error: "User not found" }, { status: 404 });
     }
@@ -50,14 +58,14 @@ export async function POST(request: Request) {
 
     // A reset also ends every session the old password opened
     const now = new Date().toISOString();
-    updateUserById(target.id, {
+    await updateUserById(target.id, {
       password_hash: hashPassword(temp),
       must_change_password: true,
       updated_at: now,
       sessions_revoked_at: now,
     });
 
-    appendAuditLog({
+    await appendAuditLog({
       user_id: caller.id,
       user_role: caller.role,
       action: "USER_PASSWORD_RESET",
@@ -68,10 +76,12 @@ export async function POST(request: Request) {
     return NextResponse.json({
       success: true,
       message: "Password reset successfully.",
-      user: stripSecrets(findUserById(target.id)!),
+      user: stripSecrets((await findUserById(target.id))!),
       temporary_password: temp,
     });
   } catch (e: unknown) {
+    const down = authFailure(e);
+    if (down) return down;
     const msg = e instanceof Error ? e.message : "Reset failed";
     return NextResponse.json({ success: false, error: msg }, { status: 500 });
   }

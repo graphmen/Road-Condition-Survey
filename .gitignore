@@ -68,9 +68,8 @@ firebase-key.json
 roads_excel_content.txt
 all_assets.txt
 
-# Runtime stores written by the API (data/users-db.json stays tracked)
-data/deletions-db.json
-data/audit-logs.json
+# Account seed files hold password hashes. Do not commit them.
+data/*.json
 
 # Scratch / temp
 scratch/

@@ -1,32 +1,77 @@
 import { NextResponse } from "next/server";
-import fs from "fs";
-import path from "path";
 import { DeletionRequest, UserProfile, getSupervisorRole } from "@/components/helpers";
-import { authenticateRequest, forbidden, unauthorized } from "@/lib/auth/requestAuth";
+import { appDb, appDbRead } from "@/lib/auth/appDb";
 import { appendAuditLog } from "@/lib/auth/auditLog";
+import { authenticateRequest, authFailure, forbidden, unauthorized } from "@/lib/auth/requestAuth";
 
-const DELETIONS_FILE = path.resolve(process.cwd(), "data", "deletions-db.json");
-
-function getDeletionsStore(): DeletionRequest[] {
-  try {
-    if (fs.existsSync(DELETIONS_FILE)) {
-      const data = fs.readFileSync(DELETIONS_FILE, "utf-8");
-      const parsed = JSON.parse(data);
-      if (Array.isArray(parsed)) return parsed;
-    }
-  } catch (e) {
-    console.error("Error reading deletions-db.json:", e);
-  }
-  return [];
+function text(value: unknown): string | undefined {
+  if (value === null || value === undefined) return undefined;
+  return String(value);
 }
 
-function writeDeletionsStore(items: DeletionRequest[]): void {
-  try {
-    fs.mkdirSync(path.dirname(DELETIONS_FILE), { recursive: true });
-    fs.writeFileSync(DELETIONS_FILE, JSON.stringify(items, null, 2), "utf-8");
-  } catch (e) {
-    console.error("Error writing deletions-db.json:", e);
+function fromRow(row: Record<string, unknown>): DeletionRequest {
+  return {
+    id: String(row.id),
+    survey_id: String(row.survey_id),
+    table_name: String(row.table_name),
+    asset_category: String(row.asset_category),
+    asset_name: text(row.asset_name),
+    requested_by: String(row.requested_by),
+    requested_by_name: text(row.requested_by_name),
+    assigned_approver_role: row.assigned_approver_role as DeletionRequest["assigned_approver_role"],
+    assigned_approver_id: text(row.assigned_approver_id),
+    province: text(row.province),
+    district: text(row.district),
+    reason: text(row.reason),
+    status: row.status as DeletionRequest["status"],
+    reviewed_by: text(row.reviewed_by),
+    reviewed_by_name: text(row.reviewed_by_name),
+    reviewed_at: text(row.reviewed_at),
+    review_notes: text(row.review_notes),
+    created_at: text(row.created_at) || new Date().toISOString(),
+  };
+}
+
+async function listDeletions(): Promise<DeletionRequest[]> {
+  const rows = await appDbRead<Record<string, unknown>[]>(
+    "app_deletion_requests?select=*&order=created_at.desc"
+  );
+  return rows.map(fromRow);
+}
+
+async function findDeletion(id: string): Promise<DeletionRequest | null> {
+  const rows = await appDbRead<Record<string, unknown>[]>(
+    `app_deletion_requests?id=eq.${encodeURIComponent(id)}&select=*&limit=1`
+  );
+  return rows[0] ? fromRow(rows[0]) : null;
+}
+
+async function insertDeletion(request: DeletionRequest): Promise<DeletionRequest> {
+  const response = await appDb("app_deletion_requests", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Prefer: "return=representation" },
+    body: JSON.stringify(request),
+  });
+  if (!response.ok) {
+    console.error("Deletion request was not saved:", response.status);
+    throw new Error("Failed to process request");
   }
+  const rows = (await response.json()) as Record<string, unknown>[];
+  return fromRow(rows[0]);
+}
+
+async function updateDeletion(id: string, patch: Partial<DeletionRequest>): Promise<DeletionRequest | null> {
+  const response = await appDb(`app_deletion_requests?id=eq.${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json", Prefer: "return=representation" },
+    body: JSON.stringify(patch),
+  });
+  if (!response.ok) {
+    console.error("Deletion request was not updated:", response.status);
+    throw new Error("Failed to process request");
+  }
+  const rows = (await response.json()) as Record<string, unknown>[];
+  return rows[0] ? fromRow(rows[0]) : null;
 }
 
 function sameArea(callerArea: string | undefined, requestArea: string | undefined): boolean {
@@ -46,25 +91,38 @@ function canReview(user: UserProfile, r: DeletionRequest): boolean {
   return false;
 }
 
+function failed(error: unknown) {
+  const down = authFailure(error);
+  if (down) return down;
+  const message = error instanceof Error && error.message === "Failed to process request"
+    ? error.message
+    : "Failed to process request";
+  return NextResponse.json({ success: false, error: message }, { status: 500 });
+}
+
 /** GET /api/deletions — List deletion requests assigned to caller role/jurisdiction */
 export async function GET(request: Request) {
-  const auth = authenticateRequest(request);
-  if (!auth) return unauthorized();
+  try {
+    const auth = await authenticateRequest(request);
+    if (!auth) return unauthorized();
 
-  const scopedRequests = getDeletionsStore().filter(
-    r => r.status !== "pending" || canReview(auth.user, r) // Show historical reviewed too
-  );
+    const scopedRequests = (await listDeletions()).filter(
+      r => r.status !== "pending" || canReview(auth.user, r) // Show historical reviewed too
+    );
 
-  return NextResponse.json({ success: true, count: scopedRequests.length, requests: scopedRequests });
+    return NextResponse.json({ success: true, count: scopedRequests.length, requests: scopedRequests });
+  } catch (error) {
+    return failed(error);
+  }
 }
 
 /** POST /api/deletions — Submit a new deletion request or review an existing request */
 export async function POST(request: Request) {
-  const auth = authenticateRequest(request);
-  if (!auth) return unauthorized();
-  const { user } = auth;
-
   try {
+    const auth = await authenticateRequest(request);
+    if (!auth) return unauthorized();
+    const { user } = auth;
+
     const body = await request.json();
     const { action } = body;
 
@@ -94,11 +152,9 @@ export async function POST(request: Request) {
         created_at: new Date().toISOString()
       };
 
-      const store = getDeletionsStore();
-      store.unshift(newRequest);
-      writeDeletionsStore(store);
+      const saved = await insertDeletion(newRequest);
 
-      appendAuditLog({
+      await appendAuditLog({
         user_id: user.id,
         user_role: user.role,
         action: "DELETION_REQUESTED",
@@ -110,7 +166,7 @@ export async function POST(request: Request) {
       return NextResponse.json({
         success: true,
         message: `Deletion request submitted. Escalated to ${assigned_approver_role.replace(/_/g, " ")} for review.`,
-        request: newRequest
+        request: saved
       });
     }
 
@@ -122,8 +178,7 @@ export async function POST(request: Request) {
         return NextResponse.json({ success: false, error: "Missing request_id or valid decision" }, { status: 400 });
       }
 
-      const store = getDeletionsStore();
-      const target = store.find(r => r.id === request_id);
+      const target = await findDeletion(String(request_id));
 
       if (!target) {
         return NextResponse.json({ success: false, error: "Deletion request not found" }, { status: 404 });
@@ -135,15 +190,18 @@ export async function POST(request: Request) {
         return forbidden("This deletion request is not assigned to you");
       }
 
-      target.status = decision;
-      target.reviewed_by = user.id;
-      target.reviewed_by_name = user.full_name;
-      target.reviewed_at = new Date().toISOString();
-      target.review_notes = review_notes || "";
+      const saved = await updateDeletion(target.id, {
+        status: decision,
+        reviewed_by: user.id,
+        reviewed_by_name: user.full_name,
+        reviewed_at: new Date().toISOString(),
+        review_notes: review_notes || "",
+      });
+      if (!saved) {
+        return NextResponse.json({ success: false, error: "Deletion request not found" }, { status: 404 });
+      }
 
-      writeDeletionsStore(store);
-
-      appendAuditLog({
+      await appendAuditLog({
         user_id: user.id,
         user_role: user.role,
         action: decision === "approved" ? "DELETION_APPROVED" : "DELETION_REJECTED",
@@ -155,12 +213,15 @@ export async function POST(request: Request) {
       return NextResponse.json({
         success: true,
         message: `Deletion request ${decision} successfully.`,
-        request: target
+        request: saved
       });
     }
 
     return NextResponse.json({ success: false, error: "Invalid action" }, { status: 400 });
-  } catch (e: any) {
-    return NextResponse.json({ success: false, error: e.message || "Failed to process request" }, { status: 500 });
+  } catch (error: unknown) {
+    if (error instanceof SyntaxError) {
+      return NextResponse.json({ success: false, error: "Failed to process request" }, { status: 500 });
+    }
+    return failed(error);
   }
 }

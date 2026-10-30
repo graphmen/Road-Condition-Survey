@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { authFetch } from "@/lib/authClient";
 
 export type CategoryBrowseQuery = {
   category: string;
@@ -58,7 +59,7 @@ export function useCategoryBrowse(query: CategoryBrowseQuery) {
         if (query.sort) params.set("sort", query.sort);
         if (query.dir) params.set("dir", query.dir);
 
-        const res = await fetch(`/api/roads?${params}`, {
+        const res = await authFetch(`/api/roads?${params}`, {
           cache: "no-store",
           signal: controller.signal,
         });
@@ -86,7 +87,7 @@ export function useCategoryBrowse(query: CategoryBrowseQuery) {
           ? Object.keys(data.categories)
           : [];
         if (query.page === 0 && categoryKeys.length < 8) {
-          fetch("/api/roads?counts=1", { cache: "no-store", signal: controller.signal })
+          authFetch("/api/roads?counts=1", { cache: "no-store", signal: controller.signal })
             .then((cr) => (cr.ok ? cr.json() : null))
             .then((cd) => {
               if (!alive || !cd?.categories || typeof cd.categories !== "object") return;

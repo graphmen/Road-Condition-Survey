@@ -5,7 +5,8 @@ import {
   recordHasPhotos,
   formatGpsLabel,
 } from "@/components/helpers";
-import { HIGHWAY_CORRIDORS, matchHighwayId } from "@/lib/highways";
+import { matchHighwayId } from "@/lib/highways";
+import type { CorridorRef } from "@/lib/reportBriefing";
 import { OVERLAY_GROUPS } from "@/lib/mapLayers";
 import { buildBriefing, surveyDay, type Briefing, type CondRow } from "@/lib/reportBriefing";
 
@@ -109,8 +110,8 @@ function finishPlaces(map: Map<string, PlaceRow>): PlaceRow[] {
     .sort((a, b) => b.total - a.total);
 }
 
-export function buildSystemStats(records: any[]): SystemStats {
-  const briefing = buildBriefing(records, NATIONAL_SCOPE);
+export function buildSystemStats(records: any[], corridors: CorridorRef[] = []): SystemStats {
+  const briefing = buildBriefing(records, NATIONAL_SCOPE, corridors);
   const total = records.length;
 
   let gps = 0;

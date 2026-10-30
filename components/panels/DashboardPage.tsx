@@ -11,6 +11,7 @@ import {
   formatGpsLabel,
 } from "@/components/helpers";
 import { matchHighwayId } from "@/lib/highways";
+import { useReferenceData } from "@/lib/referenceData";
 import { buildSystemStats } from "@/lib/systemStats";
 
 const CHART_TOOLTIP = {
@@ -29,7 +30,8 @@ export default function DashboardPage({
   onSelectRecord?: (r: any) => void;
   lastSynced?: Date | null;
 }) {
-  const stats = useMemo(() => buildSystemStats(records), [records]);
+  const reference = useReferenceData();
+  const stats = useMemo(() => buildSystemStats(records, reference.highways), [records, reference.highways]);
   const briefing = stats.briefing;
   const extra = {
     coverage: stats.completeness,
@@ -47,6 +49,9 @@ export default function DashboardPage({
         <div style={{ fontFamily: "var(--font-title)", fontSize: 16, fontWeight: 800, color: "var(--text-primary)" }}>
           Road network overview
         </div>
+        {reference.status === "loading" && <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 6 }}>Loading highway corridors…</div>}
+        {reference.status === "error" && <div style={{ fontSize: 12, color: "#dc2626", marginTop: 6 }}>{reference.error}</div>}
+        {reference.status === "ready" && reference.highways.length === 0 && <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 6 }}>No highway corridors are loaded.</div>}
         <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 2 }}>
           National counts from the loaded surveys. No filters. Corridor dossiers are on Highways; a scoped PDF is on Reports.
           {lastSynced && <> · Last synced {lastSynced.toLocaleTimeString()}</>}

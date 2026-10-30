@@ -12,9 +12,9 @@ import {
   formatGpsLabel,
   type UserProfile,
 } from "@/components/helpers";
-import { HIGHWAY_CORRIDORS, matchHighwayId } from "@/lib/highways";
+import { matchHighwayId } from "@/lib/highways";
 import { EXPORT_PARAMETERS } from "@/lib/exportData";
-import { ZIM_PROVINCES_DISTRICTS } from "@/lib/zimbabwe";
+import { useReferenceData } from "@/lib/referenceData";
 import {
   buildBriefing,
   downloadBriefingPdf,
@@ -58,6 +58,7 @@ export default function ReportsPage({
   const [category, setCategory] = useState("all");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
+  const reference = useReferenceData();
 
   const dateBounds = useMemo(() => {
     const days = records.map(surveyDay).filter(Boolean).sort() as string[];
@@ -65,11 +66,11 @@ export default function ReportsPage({
   }, [records]);
 
   const briefing = useMemo(
-    () => buildBriefing(records, { level, province, district, highway, category, dateFrom, dateTo }),
-    [records, level, province, district, highway, category, dateFrom, dateTo]
+    () => buildBriefing(records, { level, province, district, highway, category, dateFrom, dateTo }, reference.highways),
+    [records, level, province, district, highway, category, dateFrom, dateTo, reference.highways]
   );
 
-  const districts = province !== "all" ? (ZIM_PROVINCES_DISTRICTS[province] || []) : [];
+  const districts = province !== "all" ? (reference.districtsByProvince[province] || []) : [];
 
   const handlePdf = () => {
     downloadBriefingPdf(briefing, currentUser);
@@ -86,6 +87,9 @@ export default function ReportsPage({
             <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 2 }}>
               Numbers only from the selected surveys. One PDF. Bulk files stay on Export.
             </div>
+            {reference.status === "loading" && <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 6 }}>Loading provinces and highway corridors…</div>}
+            {reference.status === "error" && <div style={{ fontSize: 12, color: "#dc2626", marginTop: 6 }}>{reference.error}</div>}
+            {reference.status === "ready" && reference.provinces.length === 0 && <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 6 }}>No provinces are loaded.</div>}
           </div>
           <button
             type="button"
@@ -126,7 +130,7 @@ export default function ReportsPage({
                     setProvince("all");
                     setDistrict("all");
                   } else if (province === "all") {
-                    setProvince(Object.keys(ZIM_PROVINCES_DISTRICTS)[0]);
+                    setProvince(reference.provinces[0] || "all");
                     setDistrict("all");
                   }
                 }}
@@ -149,7 +153,7 @@ export default function ReportsPage({
 
           {(level === "provincial" || level === "district") && (
             <select value={province} onChange={(e) => { setProvince(e.target.value); setDistrict("all"); }} style={SELECT}>
-              {Object.keys(ZIM_PROVINCES_DISTRICTS).map((p) => (
+              {reference.provinces.map((p) => (
                 <option key={p} value={p}>{p}</option>
               ))}
             </select>
@@ -165,7 +169,7 @@ export default function ReportsPage({
 
           <select value={highway} onChange={(e) => setHighway(e.target.value)} style={SELECT}>
             <option value="all">All corridors</option>
-            {HIGHWAY_CORRIDORS.map((h) => (
+            {reference.highways.map((h) => (
               <option key={h.id} value={h.id}>{h.id} · {h.name}</option>
             ))}
           </select>

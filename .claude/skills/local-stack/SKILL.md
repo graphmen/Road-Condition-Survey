@@ -34,7 +34,7 @@ Run these one at a time and report each result:
 - Postgres: `docker compose --env-file .env.docker exec -T db pg_isready -U postgres -h localhost`
 - PostgREST through the gateway: request `http://127.0.0.1:<SUPABASE_API_PORT>/rest/v1/` and expect a response, not a refused connection. Read only the port from `.env.docker`.
 - GeoServer: `http://127.0.0.1:8080/geoserver/web/` returns 200.
-- Dashboard API: `http://localhost:3101/api/roads`. Check that `fallback` is not `true`. `fallback: true` means the dashboard is serving `public/roads-data.json` because it could not reach Postgres.
+- Dashboard API: `http://localhost:3101/api/roads`. The list requires a signed-in user. Check that `fallback` is not `true`. `fallback: true` means the dashboard is serving `data/roads-cache.json` because it could not reach Postgres. That file is not public.
 
 ## 4. If something fails
 

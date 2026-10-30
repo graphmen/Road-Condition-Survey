@@ -12,7 +12,7 @@ The project is structured as a monorepo:
 
 *   `app/` - Next.js React frontend dashboard layout, pages, assets, and proxy API router.
 *   `components/` - Shared UI components (dynamic Leaflet Map rendering, custom markers).
-*   `public/` - Static assets and `roads-data.json` database telemetry cache.
+*   `public/` - Static assets, the collector build, and downloads. The survey list cache is `data/roads-cache.json` and is not served from `public/`.
 *   `backend/` - FastAPI Python server connecting to Supabase database.
 *   `mobile/` - Vite + React + TypeScript mobile app wrapped with Capacitor.
 
@@ -95,6 +95,24 @@ npm run dev:mobile
 ```
 
 Open http://localhost:5173/collector/ and keep the server URL on that same origin. Sync posts to `/api/roads` on port 3101.
+
+Before the next collector APK, run `npm run check:apk` with the dashboard on port 3101 and the local data stack up. That exercises the requests the phone makes. It does not build an APK.
+
+## User accounts
+
+User accounts, deletion requests, and the audit log are rows in Postgres (`app_users`, `app_deletion_requests`, `app_audit_logs`). The dashboard server reads and writes them with `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY`. The anon key cannot read those tables. There are no built-in default passwords. If Postgres cannot be reached, sign-in returns an error instead of a fallback account.
+
+A new database has no users until you seed it from `data/users-db.json`. That file is gitignored because it holds password hashes.
+
+```powershell
+node scripts/seed-app-users.mjs
+```
+
+The script also imports `data/deletions-db.json` and `data/audit-logs.json` when those files are present. It keeps each user's id. A second run updates names, roles, and flags, and leaves an existing password hash alone. Add `--overwrite-passwords` only when you mean to copy password hashes from the file again. Pass a JSON path as the first argument to read users from a different file.
+
+On the VPS, apply `backend/migrations/add_app_users.sql` first, then run the same script with `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` set in the environment. Those variables override `.env.local`.
+
+`scripts/ensure-training-user.ts` upserts the shared training account into `app_users` and does not replace a password hash that is already stored.
 
 ## Docker on a VPS
 

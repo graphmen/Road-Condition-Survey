@@ -6,6 +6,7 @@ import {
 } from "@/components/helpers";
 import type { NavModule } from "./LeftNav";
 import { recordsForHighway, matchHighwayId } from "@/lib/highways";
+import { useReferenceData } from "@/lib/referenceData";
 import LayerTreePanel from "./LayerTreePanel";
 import {
   ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip as ChartTooltip, Cell,
@@ -27,14 +28,6 @@ interface InnerPanelProps {
   onSetAllVisible?: (visible: boolean) => void;
 }
 
-const HIGHWAYS = [
-  { id: "A1", name: "A1 Highway", route: "Harare - Chirundu", color: "#006633" },
-  { id: "A2", name: "A2 Highway", route: "Harare - Mutare",   color: "#007a3d" },
-  { id: "A3", name: "A3 Highway", route: "Harare - Bulawayo", color: "#004d26" },
-  { id: "A4", name: "A4 Highway", route: "Bulawayo - Beitbridge", color: "#FFD100" },
-  { id: "A5", name: "A5 Highway", route: "Bulawayo - Plumtree", color: "#e0b800" },
-];
-
 function highwayCount(records: any[], id: string) {
   return recordsForHighway(records, id).length;
 }
@@ -49,6 +42,7 @@ function highwayGood(records: any[], id: string) {
 type AnalyticsTab = "condition" | "types" | "highways" | "compliance";
 
 function AnalyticsInner({ records }: { records: any[] }) {
+  const reference = useReferenceData();
   const [tab, setTab] = useState<AnalyticsTab>("condition");
 
   const total = records.length;
@@ -71,7 +65,7 @@ function AnalyticsInner({ records }: { records: any[] }) {
     .map(([name, count]) => ({ name, count }))
     .sort((a, b) => b.count - a.count);
 
-  const hwData = HIGHWAYS.map(h => ({
+  const hwData = reference.highways.map(h => ({
     name: h.id,
     assets: highwayCount(records, h.id),
     good: highwayGood(records, h.id),
@@ -366,6 +360,7 @@ export default function InnerPanel({
   onSetGroupVisible,
   onSetAllVisible,
 }: InnerPanelProps) {
+  const reference = useReferenceData();
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState("all");
   const [condFilter, setCondFilter] = useState("all");
@@ -428,15 +423,18 @@ export default function InnerPanel({
         </div>
         <div className="inner-panel-body">
           <div className="asset-list">
-            {HIGHWAYS.map(h => {
+            {reference.status === "loading" && <div style={{ fontSize: 11, color: "var(--text-muted)", padding: 8 }}>Loading highway corridors…</div>}
+            {reference.status === "error" && <div style={{ fontSize: 11, color: "#dc2626", padding: 8 }}>{reference.error}</div>}
+            {reference.status === "ready" && reference.highways.length === 0 && <div style={{ fontSize: 11, color: "var(--text-muted)", padding: 8 }}>No highway corridors are loaded.</div>}
+            {reference.highways.map(h => {
               const cnt = highwayCount(records, h.id);
               const gPct = highwayGood(records, h.id);
               return (
                 <div key={h.id} className={`highway-item${selectedRoad.includes(h.id) ? " active" : ""}`} onClick={() => onRoadFilter(selectedRoad.includes(h.id) ? "all" : records.find(r => matchHighwayId(r) === h.id)?.road_name ?? "all")}>
                   <div className="highway-badge">{h.id}</div>
                   <div className="highway-info">
-                    <div className="highway-name">{h.name}</div>
-                    <div className="highway-sub">{h.route}</div>
+                    <div className="highway-name">{h.id} Highway</div>
+                    <div className="highway-sub">{h.name}</div>
                     <div style={{ marginTop: 5 }}>
                       <div className="progress-track"><div className="progress-fill" style={{ width: `${gPct}%`, background: gPct > 70 ? "#006633" : gPct > 40 ? "#f59e0b" : "#dc2626" }} /></div>
                     </div>

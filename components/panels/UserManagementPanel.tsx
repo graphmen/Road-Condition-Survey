@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useMemo } from "react";
 import { UserProfile, UserRole, ROLE_LABELS, canAdministerUser, canDeleteUser, canProvisionRole, canResetUserPassword, isSuperAdmin } from "@/components/helpers";
 import { authFetch } from "@/lib/authClient";
+import { useReferenceData } from "@/lib/referenceData";
 import { Users, UserPlus, Search } from "lucide-react";
 import ListPager, { LIST_FILTER } from "./ListPager";
 import UserProfileView, { roleBadgeStyle } from "./UserProfileView";
@@ -17,31 +18,8 @@ interface UserManagementPanelProps {
   onSelectRecord?: (record: any) => void;
 }
 
-const PROVINCES = [
-  "Harare",
-  "Bulawayo",
-  "Manicaland",
-  "Mashonaland Central",
-  "Mashonaland East",
-  "Mashonaland West",
-  "Masvingo",
-  "Matabeleland North",
-  "Matabeleland South",
-  "Midlands"
-];
-
-const DISTRICTS_BY_PROVINCE: Record<string, string[]> = {
-  Harare: ["Harare", "Chitungwiza", "Epworth"],
-  Bulawayo: ["Bulawayo"],
-  Manicaland: ["Buhera", "Chimanimani", "Chipinge", "Makoni", "Mutare", "Mutasa", "Nyanga"],
-  "Mashonaland West": ["Chegutu", "Hurungwe", "Kariba", "Makonde", "Mhondoro-Ngezi", "Sanyati", "Zvimba"],
-  "Mashonaland East": ["Chikomba", "Goromonzi", "Marondera", "Mudzi", "Murehwa", "Mutoko", "Sekey", "Urumbo"],
-  Masvingo: ["Bikita", "Chiredzi", "Chivi", "Gutu", "Masvingo", "Mwenezi", "Zaka"],
-  Midlands: ["Chirumhanzu", "Gweru", "Gokwe North", "Gokwe South", "Kwekwe", "Mberengwa", "Shurugwi", "Zvishavane"],
-  "Matabeleland South": ["Beitbridge", "Bulilima", "Gwanda", "Insiza", "Matobo", "Mangwe", "Umzingwane"]
-};
-
 export default function UserManagementPanel({ currentUser, onToast, records = [], onSelectRecord }: UserManagementPanelProps) {
+  const reference = useReferenceData();
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -479,13 +457,15 @@ export default function UserManagementPanel({ currentUser, onToast, records = []
                     value={province}
                     onChange={e => {
                       setProvince(e.target.value);
-                      if (DISTRICTS_BY_PROVINCE[e.target.value]) {
-                        setDistrict(DISTRICTS_BY_PROVINCE[e.target.value][0]);
+                      if (reference.districtsByProvince[e.target.value]) {
+                        setDistrict(reference.districtsByProvince[e.target.value][0]);
                       }
                     }}
                     style={{ width: "100%", padding: "8px 12px", borderRadius: 8, border: "1px solid var(--border)", fontSize: 11.5, background: "#fff", fontWeight: 700, boxSizing: "border-box" }}
                   >
-                    {PROVINCES.map(p => <option key={p} value={p}>{p}</option>)}
+                    {reference.status === "loading" && <option value="">Loading provinces…</option>}
+                    {reference.status === "error" && <option value="">{reference.error}</option>}
+                    {reference.provinces.map(p => <option key={p} value={p}>{p}</option>)}
                   </select>
                 </div>
               )}
@@ -502,7 +482,7 @@ export default function UserManagementPanel({ currentUser, onToast, records = []
                     onChange={e => setDistrict(e.target.value)}
                     style={{ width: "100%", padding: "8px 12px", borderRadius: 8, border: "1px solid var(--border)", fontSize: 11.5, background: "#fff", fontWeight: 700, boxSizing: "border-box" }}
                   >
-                    {(DISTRICTS_BY_PROVINCE[province] || [province]).map(d => <option key={d} value={d}>{d}</option>)}
+                    {(reference.districtsByProvince[province] || (province ? [province] : [])).map(d => <option key={d} value={d}>{d}</option>)}
                   </select>
                 </div>
               )}

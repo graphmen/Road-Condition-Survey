@@ -27,5 +27,5 @@ This is the MOTID road survey dashboard, not a portfolio site. Do not add `featu
 - Sync only through `/api/roads`. Do not point the collector at a hosted Supabase URL.
 - Do not commit or print `.env`, `.env.local`, or `.env.docker`.
 - Draw the map with GeoServer WMS. Layer names must match published layers (`survey_shelvets`).
-- Keep `public/roads-data.json`. A failed database read must not overwrite it.
+- Keep `data/roads-cache.json`. It is not served publicly. A failed database read must not overwrite it.
 - Dashboard dev port is 3101. Do not commit unless asked.

@@ -11,6 +11,7 @@ import {
   normalizePhotos,
   mergePhotoLists,
 } from "@/components/helpers";
+import { authFetch } from "@/lib/authClient";
 
 const EXCLUDED_KEYS = new Set([
   "_id",
@@ -143,7 +144,7 @@ export default function FeatureDetailModal({ record, onClose }: FeatureDetailMod
       return;
     }
     setLoadingPhotos(true);
-    fetch(`/api/roads?photoFor=${encodeURIComponent(id)}`)
+    authFetch(`/api/roads?photoFor=${encodeURIComponent(id)}`)
       .then((res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return res.json();

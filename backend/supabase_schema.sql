@@ -943,6 +943,9 @@ SELECT survey_id, asset_category, road_name, section_name, surveyor_name, survey
 
 -- ---------------------------------------------------------
 -- RBAC, User Profiles, Soft Deletes & Audit Logs
+-- profiles, deletion_requests, and audit_logs are unused.
+-- App accounts live in app_users, app_deletion_requests, and app_audit_logs.
+-- These UUID tables are superseded. Do not drop or rename them.
 -- ---------------------------------------------------------
 
 DO $$
@@ -950,6 +953,7 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'user_role') THEN
         CREATE TYPE user_role AS ENUM (
             'master_admin',
+            'ict_admin',
             'national_coordinator',
             'provincial_coordinator',
             'district_coordinator',
@@ -1015,6 +1019,108 @@ CREATE INDEX IF NOT EXISTS idx_deletion_requests_status ON deletion_requests(sta
 CREATE INDEX IF NOT EXISTS idx_deletion_requests_approver ON deletion_requests(assigned_approver_role);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action);
 
+-- Same tables as backend/migrations/add_app_users.sql.
+-- anon and authenticated have no access. service_role bypasses row level security.
+
+CREATE TABLE IF NOT EXISTS app_users (
+  id TEXT PRIMARY KEY,
+  email TEXT NOT NULL,
+  username TEXT,
+  full_name TEXT NOT NULL,
+  phone_number TEXT,
+  role user_role NOT NULL,
+  province TEXT,
+  district TEXT,
+  created_by TEXT,
+  is_active BOOLEAN NOT NULL DEFAULT true,
+  must_change_password BOOLEAN NOT NULL DEFAULT false,
+  is_super_admin BOOLEAN NOT NULL DEFAULT false,
+  is_training_account BOOLEAN NOT NULL DEFAULT false,
+  password_hash TEXT,
+  last_login_at TIMESTAMPTZ,
+  sessions_revoked_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS app_users_email_lower_idx
+  ON app_users (lower(email));
+
+CREATE UNIQUE INDEX IF NOT EXISTS app_users_username_lower_idx
+  ON app_users (lower(username))
+  WHERE username IS NOT NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS app_users_one_super_admin
+  ON app_users (is_super_admin)
+  WHERE is_super_admin;
+
+CREATE OR REPLACE FUNCTION app_users_touch_updated_at()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = public
+AS $$
+BEGIN
+  NEW.updated_at = NOW();
+  RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE TRIGGER app_users_set_updated_at
+  BEFORE UPDATE ON app_users
+  FOR EACH ROW
+  EXECUTE FUNCTION app_users_touch_updated_at();
+
+CREATE TABLE IF NOT EXISTS app_deletion_requests (
+  id TEXT PRIMARY KEY,
+  survey_id TEXT NOT NULL,
+  table_name TEXT NOT NULL,
+  asset_category TEXT NOT NULL,
+  asset_name TEXT,
+  requested_by TEXT NOT NULL,
+  requested_by_name TEXT,
+  assigned_approver_role user_role NOT NULL,
+  assigned_approver_id TEXT,
+  province TEXT,
+  district TEXT,
+  reason TEXT,
+  status TEXT NOT NULL DEFAULT 'pending',
+  reviewed_by TEXT,
+  reviewed_by_name TEXT,
+  reviewed_at TIMESTAMPTZ,
+  review_notes TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_app_deletion_requests_status
+  ON app_deletion_requests (status);
+
+CREATE TABLE IF NOT EXISTS app_audit_logs (
+  id TEXT PRIMARY KEY,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  user_id TEXT,
+  user_email TEXT,
+  user_role TEXT,
+  action TEXT NOT NULL,
+  target_id TEXT,
+  target_table TEXT,
+  details JSONB,
+  ip TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_app_audit_logs_created_at
+  ON app_audit_logs (created_at DESC);
+
+ALTER TABLE app_users ENABLE ROW LEVEL SECURITY;
+ALTER TABLE app_deletion_requests ENABLE ROW LEVEL SECURITY;
+ALTER TABLE app_audit_logs ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE app_users FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE app_deletion_requests FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE app_audit_logs FROM PUBLIC, anon, authenticated;
+
+GRANT ALL ON TABLE app_users TO service_role;
+GRANT ALL ON TABLE app_deletion_requests TO service_role;
+GRANT ALL ON TABLE app_audit_logs TO service_role;
 
 -- GPS accuracy per record (mirrors backend/migrations/add_gps_accuracy.sql)
 DO $$
@@ -1336,3 +1442,261 @@ BEGIN
     )$sql$;
 END
 $policies$;
+
+-- Reference lists, road network, and documents. Applied by backend/migrations/add_reference_data.sql.
+-- Reference data the dashboard used to hard-code.
+-- anon and authenticated have no access. service_role bypasses row level security.
+-- GeoServer connects as postgres and can read ref_road_network.
+
+CREATE TABLE IF NOT EXISTS ref_provinces (
+  name TEXT PRIMARY KEY,
+  sort_order INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ref_districts (
+  province TEXT NOT NULL REFERENCES ref_provinces(name),
+  name TEXT NOT NULL,
+  PRIMARY KEY (province, name)
+);
+
+CREATE TABLE IF NOT EXISTS ref_places (
+  name TEXT PRIMARY KEY,
+  province TEXT NOT NULL,
+  district TEXT NOT NULL,
+  geom GEOMETRY(Point, 4326) NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_ref_places_geom ON ref_places USING GIST (geom);
+
+CREATE TABLE IF NOT EXISTS ref_highways (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  color TEXT NOT NULL,
+  km DOUBLE PRECISION NOT NULL,
+  geom GEOMETRY(LineString, 4326) NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_ref_highways_geom ON ref_highways USING GIST (geom);
+
+CREATE TABLE IF NOT EXISTS ref_categories (
+  key TEXT PRIMARY KEY,
+  table_name TEXT NOT NULL,
+  label TEXT NOT NULL,
+  condition_column TEXT,
+  name_column TEXT,
+  geometry_kind TEXT NOT NULL CHECK (geometry_kind IN ('point', 'line')),
+  sort_order INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ref_road_network (
+  id BIGSERIAL PRIMARY KEY,
+  feature_key TEXT NOT NULL UNIQUE,
+  name TEXT,
+  highway TEXT,
+  oneway TEXT,
+  geom GEOMETRY(LineString, 4326) NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_ref_road_network_geom ON ref_road_network USING GIST (geom);
+
+CREATE TABLE IF NOT EXISTS app_documents (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL CHECK (kind IN ('video', 'document')),
+  title TEXT NOT NULL,
+  description TEXT,
+  url TEXT,
+  category TEXT,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  details JSONB,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- Province and district on survey rows, filled when a GPS point arrives without them.
+DO $$
+DECLARE
+  survey_table text;
+BEGIN
+  FOREACH survey_table IN ARRAY ARRAY[
+    'survey_sealed_roads', 'survey_gravel_roads', 'survey_earth_roads',
+    'survey_bridges', 'survey_footbridges', 'survey_rail_crossings', 'survey_tollgates',
+    'survey_laybys', 'survey_busstops', 'survey_junctions', 'survey_road_ruptures',
+    'survey_road_signs', 'survey_shelvets', 'survey_culverts', 'survey_piped_causeways',
+    'survey_drifts', 'survey_grids', 'survey_catchpits', 'survey_traffic_calming',
+    'survey_traffic_lights', 'survey_streetlights'
+  ]
+  LOOP
+    IF to_regclass('public.' || survey_table) IS NULL THEN
+      CONTINUE;
+    END IF;
+    EXECUTE format('ALTER TABLE %I ADD COLUMN IF NOT EXISTS province TEXT', survey_table);
+    EXECUTE format('ALTER TABLE %I ADD COLUMN IF NOT EXISTS district TEXT', survey_table);
+  END LOOP;
+END $$;
+
+CREATE OR REPLACE FUNCTION fill_survey_location()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = public
+AS $$
+DECLARE
+  parts text[];
+  lat double precision;
+  lng double precision;
+  place_province text;
+  place_district text;
+BEGIN
+  IF COALESCE(NEW.province, '') <> '' AND COALESCE(NEW.district, '') <> '' THEN
+    RETURN NEW;
+  END IF;
+  IF NEW.gps_point IS NULL OR btrim(NEW.gps_point) = '' THEN
+    RETURN NEW;
+  END IF;
+  parts := regexp_split_to_array(btrim(NEW.gps_point), '\s+');
+  IF parts IS NULL OR array_length(parts, 1) < 2 THEN
+    RETURN NEW;
+  END IF;
+  BEGIN
+    lat := parts[1]::double precision;
+    lng := parts[2]::double precision;
+  EXCEPTION WHEN others THEN
+    RETURN NEW;
+  END;
+  IF lat IS NULL OR lng IS NULL THEN
+    RETURN NEW;
+  END IF;
+
+  SELECT p.province, p.district
+    INTO place_province, place_district
+  FROM ref_places p
+  ORDER BY p.geom::geography <-> ST_SetSRID(ST_MakePoint(lng, lat), 4326)::geography
+  LIMIT 1;
+
+  IF place_province IS NOT NULL THEN
+    IF COALESCE(NEW.province, '') = '' THEN
+      NEW.province := place_province;
+    END IF;
+    IF COALESCE(NEW.district, '') = '' THEN
+      NEW.district := place_district;
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+-- Nearest corridor within 500 km. The old TypeScript matcher always picked the nearest line and had no cutoff.
+CREATE OR REPLACE FUNCTION highway_for_point(p_lat double precision, p_lng double precision)
+RETURNS TABLE(id text, name text, distance_m double precision)
+LANGUAGE sql
+STABLE
+SET search_path = public
+AS $$
+  SELECT h.id, h.name,
+         ST_Distance(h.geom::geography, ST_SetSRID(ST_MakePoint(p_lng, p_lat), 4326)::geography) AS distance_m
+  FROM ref_highways h
+  WHERE ST_DWithin(
+    h.geom::geography,
+    ST_SetSRID(ST_MakePoint(p_lng, p_lat), 4326)::geography,
+    500000
+  )
+  ORDER BY h.geom::geography <-> ST_SetSRID(ST_MakePoint(p_lng, p_lat), 4326)::geography
+  LIMIT 1;
+$$;
+
+DO $$
+DECLARE
+  survey_table text;
+BEGIN
+  FOREACH survey_table IN ARRAY ARRAY[
+    'survey_sealed_roads', 'survey_gravel_roads', 'survey_earth_roads',
+    'survey_bridges', 'survey_footbridges', 'survey_rail_crossings', 'survey_tollgates',
+    'survey_laybys', 'survey_busstops', 'survey_junctions', 'survey_road_ruptures',
+    'survey_road_signs', 'survey_shelvets', 'survey_culverts', 'survey_piped_causeways',
+    'survey_drifts', 'survey_grids', 'survey_catchpits', 'survey_traffic_calming',
+    'survey_traffic_lights', 'survey_streetlights'
+  ]
+  LOOP
+    IF to_regclass('public.' || survey_table) IS NULL THEN
+      CONTINUE;
+    END IF;
+    EXECUTE format('DROP TRIGGER IF EXISTS fill_survey_location_trg ON %I', survey_table);
+    EXECUTE format(
+      'CREATE TRIGGER fill_survey_location_trg BEFORE INSERT OR UPDATE ON %I FOR EACH ROW EXECUTE FUNCTION fill_survey_location()',
+      survey_table
+    );
+  END LOOP;
+END $$;
+
+ALTER TABLE ref_provinces ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ref_districts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ref_places ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ref_highways ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ref_categories ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ref_road_network ENABLE ROW LEVEL SECURITY;
+ALTER TABLE app_documents ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE ref_provinces FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE ref_districts FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE ref_places FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE ref_highways FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE ref_categories FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE ref_road_network FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE app_documents FROM PUBLIC, anon, authenticated;
+
+GRANT ALL ON TABLE ref_provinces TO service_role;
+GRANT ALL ON TABLE ref_districts TO service_role;
+GRANT ALL ON TABLE ref_places TO service_role;
+GRANT ALL ON TABLE ref_highways TO service_role;
+GRANT ALL ON TABLE ref_categories TO service_role;
+GRANT ALL ON TABLE ref_road_network TO service_role;
+GRANT ALL ON TABLE app_documents TO service_role;
+GRANT USAGE, SELECT ON SEQUENCE ref_road_network_id_seq TO service_role;
+
+REVOKE ALL ON FUNCTION fill_survey_location() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION highway_for_point(double precision, double precision) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION highway_for_point(double precision, double precision) TO service_role;
+
+
+
+
+-- Same table and function as backend/migrations/add_login_throttle.sql.
+
+CREATE TABLE IF NOT EXISTS app_login_attempts (
+  attempt_key TEXT PRIMARY KEY,
+  failures INTEGER NOT NULL DEFAULT 0,
+  window_started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  locked_until TIMESTAMPTZ
+);
+
+-- 5 wrong passwords within 15 minutes lock the key for 15 minutes.
+-- Returns the lock end time, or NULL while the key is still allowed to try.
+CREATE OR REPLACE FUNCTION record_login_failure(p_key TEXT)
+RETURNS TIMESTAMPTZ
+LANGUAGE plpgsql
+SET search_path = public
+AS $$
+DECLARE
+  attempt app_login_attempts;
+BEGIN
+  INSERT INTO app_login_attempts AS a (attempt_key, failures, window_started_at)
+  VALUES (p_key, 1, NOW())
+  ON CONFLICT (attempt_key) DO UPDATE SET
+    failures = CASE WHEN a.window_started_at < NOW() - INTERVAL '15 minutes' THEN 1 ELSE a.failures + 1 END,
+    window_started_at = CASE WHEN a.window_started_at < NOW() - INTERVAL '15 minutes' THEN NOW() ELSE a.window_started_at END
+  RETURNING * INTO attempt;
+
+  IF attempt.failures >= 5 THEN
+    UPDATE app_login_attempts
+    SET failures = 0, window_started_at = NOW(), locked_until = NOW() + INTERVAL '15 minutes'
+    WHERE attempt_key = p_key
+    RETURNING locked_until INTO attempt.locked_until;
+    RETURN attempt.locked_until;
+  END IF;
+  RETURN NULL;
+END;
+$$;
+
+ALTER TABLE app_login_attempts ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE app_login_attempts FROM PUBLIC, anon, authenticated;
+GRANT ALL ON TABLE app_login_attempts TO service_role;
+REVOKE ALL ON FUNCTION record_login_failure(TEXT) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION record_login_failure(TEXT) TO service_role;

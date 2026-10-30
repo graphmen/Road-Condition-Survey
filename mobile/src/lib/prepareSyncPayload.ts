@@ -176,5 +176,7 @@ export function describeSyncError(err: unknown): string {
   }
   if (err instanceof DOMException && err.name === "AbortError") return "Upload timed out. Check the signal and try again.";
   if (err instanceof TypeError) return "No connection to the server. Check mobile data or Wi-Fi.";
-  return err instanceof Error ? err.message : String(err);
+  if (err instanceof Error) return err.message || "Upload failed.";
+  if (typeof err === "string" && err.trim()) return err;
+  return "Upload failed.";
 }

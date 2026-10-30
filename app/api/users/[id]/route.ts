@@ -8,11 +8,11 @@ import {
   type UserProfile,
   type UserRole,
 } from "@/components/helpers";
-import { authenticateRequest, unauthorized, forbidden } from "@/lib/auth/requestAuth";
+import { authenticateRequest, authFailure, unauthorized, forbidden } from "@/lib/auth/requestAuth";
 import {
   deleteUserById,
   findUserById,
-  getUsersStore,
+  listUsers,
   stripSecrets,
   updateUserById,
   type StoredUser,
@@ -42,10 +42,24 @@ function readText(value: unknown, label: string, max: number): string | { error:
 
 /** GET /api/users/:id — one account the caller is allowed to see. */
 export async function GET(request: Request, { params }: RouteContext) {
-  const auth = authenticateRequest(request);
+  let auth;
+  try {
+    auth = await authenticateRequest(request);
+  } catch (error) {
+    const down = authFailure(error);
+    if (down) return down;
+    throw error;
+  }
   if (!auth) return unauthorized();
 
-  const target = findUserById(params.id);
+  let target;
+  try {
+    target = await findUserById(params.id);
+  } catch (error) {
+    const down = authFailure(error);
+    if (down) return down;
+    throw error;
+  }
   if (!target) return notFound();
   if (auth.user.id !== target.id && !canAdministerUser(auth.user, target)) {
     return forbidden("This account is outside your management scope.");
@@ -58,11 +72,25 @@ export async function GET(request: Request, { params }: RouteContext) {
  * unblock, require a password change, or sign the account out everywhere.
  */
 export async function PATCH(request: Request, { params }: RouteContext) {
-  const auth = authenticateRequest(request);
+  let auth;
+  try {
+    auth = await authenticateRequest(request);
+  } catch (error) {
+    const down = authFailure(error);
+    if (down) return down;
+    throw error;
+  }
   if (!auth) return unauthorized();
   const caller = auth.user;
 
-  const target = findUserById(params.id);
+  let target;
+  try {
+    target = await findUserById(params.id);
+  } catch (error) {
+    const down = authFailure(error);
+    if (down) return down;
+    throw error;
+  }
   if (!target) return notFound();
   if (!canAdministerUser(caller, target)) {
     return forbidden("You cannot manage this account.");
@@ -89,7 +117,14 @@ export async function PATCH(request: Request, { params }: RouteContext) {
     const email = readText(body.email, "Email", 160);
     if (typeof email !== "string") return badRequest(email.error);
     if (!EMAIL_PATTERN.test(email)) return badRequest("Enter a valid email address.");
-    const taken = getUsersStore().some((u) => u.id !== target.id && u.email.toLowerCase() === email.toLowerCase());
+    let taken = false;
+    try {
+      taken = (await listUsers()).some((u) => u.id !== target.id && u.email.toLowerCase() === email.toLowerCase());
+    } catch (error) {
+      const down = authFailure(error);
+      if (down) return down;
+      throw error;
+    }
     if (taken) return badRequest("Another account already uses this email.");
     if (email.toLowerCase() !== target.email.toLowerCase()) revokeSessions = true;
     patch.email = email;
@@ -149,7 +184,14 @@ export async function PATCH(request: Request, { params }: RouteContext) {
   if (changedFields.length > 0) patch.updated_at = now;
   if (revokeSessions) patch.sessions_revoked_at = now;
 
-  const updated = updateUserById(target.id, patch);
+  let updated;
+  try {
+    updated = await updateUserById(target.id, patch);
+  } catch (error) {
+    const down = authFailure(error);
+    if (down) return down;
+    throw error;
+  }
   if (!updated) return notFound();
 
   const action =
@@ -157,7 +199,7 @@ export async function PATCH(request: Request, { params }: RouteContext) {
     : patch.is_active === true && !target.is_active ? "USER_UNBLOCKED"
     : changedFields.length === 0 ? "USER_SESSIONS_REVOKED"
     : "USER_UPDATED";
-  appendAuditLog({
+  await appendAuditLog({
     user_id: caller.id,
     user_role: caller.role,
     action,
@@ -171,19 +213,39 @@ export async function PATCH(request: Request, { params }: RouteContext) {
 
 /** DELETE /api/users/:id — remove an account permanently. */
 export async function DELETE(request: Request, { params }: RouteContext) {
-  const auth = authenticateRequest(request);
+  let auth;
+  try {
+    auth = await authenticateRequest(request);
+  } catch (error) {
+    const down = authFailure(error);
+    if (down) return down;
+    throw error;
+  }
   if (!auth) return unauthorized();
   const caller: UserProfile = auth.user;
 
-  const target = findUserById(params.id);
+  let target;
+  try {
+    target = await findUserById(params.id);
+  } catch (error) {
+    const down = authFailure(error);
+    if (down) return down;
+    throw error;
+  }
   if (!target) return notFound();
   if (!canDeleteUser(caller, target)) {
     return forbidden("Only the Master Admin or ICT team can delete this account. Block it instead.");
   }
 
-  if (!deleteUserById(target.id)) return notFound();
+  try {
+    if (!(await deleteUserById(target.id))) return notFound();
+  } catch (error) {
+    const down = authFailure(error);
+    if (down) return down;
+    throw error;
+  }
 
-  appendAuditLog({
+  await appendAuditLog({
     user_id: caller.id,
     user_role: caller.role,
     action: "USER_DELETED",

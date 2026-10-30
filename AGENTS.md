@@ -13,7 +13,7 @@ Read the rule that matches the area you change:
 | Map and GeoServer | `map-geoserver.md` |
 | Docker, Postgres, PostgREST | `data-plane.md` |
 | Schema and migrations | `migrations.md` |
-| `public/roads-data.json` | `offline-cache.md` |
+| `data/roads-cache.json` | `offline-cache.md` |
 | `mobile/` collector app | `collector.md` |
 | APK and `/collector` builds | `release.md` |
 | Secrets and exposure | `security.md` |

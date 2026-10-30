@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { Lock, Mail, Eye, EyeOff, ShieldCheck, AlertCircle, Key, Globe, Wifi } from "lucide-react";
 import { assetUrl } from "../lib/assets";
 import type { MobileUserProfile } from "../lib/auth";
-import { saveMobileAuth } from "../lib/auth";
+import { mobileAuthFetch, saveMobileAuth } from "../lib/auth";
 import { TRAINING_EMAIL, TRAINING_PASSWORD } from "../lib/trainingCredentials";
 import {
   DEFAULT_SERVER_URL,
@@ -47,9 +47,11 @@ export function LoginScreen({ serverUrl, onLoginSuccess, onServerUrlChange }: Lo
     setTesting(true);
     try {
       const base = normalizeServerUrl(backendUrl);
-      const res = await fetch(`${base}/api/roads?counts=1`, { method: "GET" });
+      const res = await mobileAuthFetch(base, "/api/roads?counts=1", { method: "GET" });
       const data = res.ok ? await res.json().catch(() => null) : null;
-      if (!res.ok) {
+      if (res.status === 401) {
+        persistServerUrl(base);
+      } else if (!res.ok) {
         setError(`Server responded with status ${res.status}. Check the URL.`);
       } else if (!data) {
         setError("That URL answered, but it is not the survey dashboard. Check the URL.");

@@ -27,7 +27,7 @@ export async function POST(req: Request) {
     invalidJson = true;
   }
 
-  const rejected = rejectWriter(req, false);
+  const rejected = await rejectWriter(req, false);
   if (rejected) return rejected;
 
   if (invalidJson || !body || typeof body !== "object") {
@@ -67,7 +67,7 @@ export async function POST(req: Request) {
   }
 
   // A survey with no recorded collector is a dashboard entry: only dashboard users may add photos.
-  const ownedBySomeoneElse = recordedBy === null ? rejectWriter(req, true) : rejectWriter(req, false, recordedBy);
+  const ownedBySomeoneElse = recordedBy === null ? await rejectWriter(req, true) : await rejectWriter(req, false, recordedBy);
   if (ownedBySomeoneElse) return ownedBySomeoneElse;
 
   try {

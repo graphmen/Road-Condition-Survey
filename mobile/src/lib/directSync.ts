@@ -127,6 +127,8 @@ export async function sendSurveyDirect(input: {
       )
     );
     if (!put.ok) {
+      const putType = put.headers.get("content-type") || "";
+      if (put.status === 404 || put.status === 503 || !putType.includes("json")) return "fallback";
       if (put.status >= 500) throw new Error(await describeSyncResponse(put));
       throw new Error(`Photo ${index + 1} of ${total} did not upload (HTTP ${put.status}).`);
     }
@@ -161,5 +163,7 @@ export async function sendSurveyDirect(input: {
   );
   if (res.ok) return "sent";
   if (res.status === 400 || res.status === 403) throw new Error(await refusedMessage(res));
+  const rpcType = res.headers.get("content-type") || "";
+  if (res.status === 404 || res.status === 503 || !rpcType.includes("json")) return "fallback";
   throw new Error(await describeSyncResponse(res));
 }

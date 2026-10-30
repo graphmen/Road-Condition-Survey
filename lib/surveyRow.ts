@@ -96,7 +96,7 @@ interface ZimLocation {
   lng: number;
 }
 
-const ZIM_LOCATIONS: ZimLocation[] = [
+export const ZIM_LOCATIONS: ZimLocation[] = [
   { name: "Harare", province: "Harare", district: "Harare", lat: -17.8292, lng: 31.0522 },
   { name: "Chinhoyi", province: "Mashonaland West", district: "Makonde", lat: -17.3606, lng: 30.2014 },
   { name: "Karoi", province: "Mashonaland West", district: "Hurungwe", lat: -16.8833, lng: 29.6167 },

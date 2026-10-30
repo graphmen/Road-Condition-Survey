@@ -29,7 +29,7 @@ import {
   type UserRole,
 } from "@/components/helpers";
 import { authFetch } from "@/lib/authClient";
-import { ZIM_PROVINCES_DISTRICTS } from "@/lib/zimbabwe";
+import { useReferenceData } from "@/lib/referenceData";
 import ListPager, { LIST_FILTER } from "./ListPager";
 
 const SURVEY_PAGE_SIZE = 10;
@@ -207,7 +207,8 @@ export default function UserProfileView({
   );
   const provinceLocked = currentUser.role === "provincial_coordinator" || currentUser.role === "district_coordinator";
   const districtLocked = currentUser.role === "district_coordinator";
-  const districtChoices = ZIM_PROVINCES_DISTRICTS[draft.province] ?? [];
+  const reference = useReferenceData();
+  const districtChoices = reference.districtsByProvince[draft.province] ?? [];
 
   const copyEmail = async () => {
     try {
@@ -394,8 +395,10 @@ export default function UserProfileView({
                         style={inputStyle}
                       >
                         <option value="">None (national)</option>
-                        {draft.province && !ZIM_PROVINCES_DISTRICTS[draft.province] && <option value={draft.province}>{draft.province}</option>}
-                        {Object.keys(ZIM_PROVINCES_DISTRICTS).map((p) => <option key={p} value={p}>{p}</option>)}
+                        {reference.status === "loading" && <option value="">Loading provinces…</option>}
+                        {reference.status === "error" && <option value="">{reference.error}</option>}
+                        {draft.province && !reference.districtsByProvince[draft.province] && !reference.provinces.includes(draft.province) && <option value={draft.province}>{draft.province}</option>}
+                        {reference.provinces.map((p) => <option key={p} value={p}>{p}</option>)}
                       </select>
                     </EditLabel>
                     <EditLabel label="District">

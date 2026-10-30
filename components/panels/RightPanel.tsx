@@ -6,7 +6,8 @@ import {
   BarChart, Bar, XAxis, YAxis, Tooltip as ChartTooltip,
 } from "recharts";
 import { getRecordStatus, getAssetType, getAssetName, getSadcValue } from "@/components/helpers";
-import { HIGHWAY_CORRIDORS, recordsForHighway } from "@/lib/highways";
+import { recordsForHighway } from "@/lib/highways";
+import { useReferenceData } from "@/lib/referenceData";
 
 interface RightPanelProps {
   records: any[];
@@ -49,6 +50,7 @@ const formatKey = (key: string): string => {
 };
 
 export default function RightPanel({ records, onSelectRecord }: RightPanelProps) {
+  const reference = useReferenceData();
   const total = records.length;
   const good  = records.filter(r => getRecordStatus(r) === "good").length;
   const fair  = records.filter(r => getRecordStatus(r) === "fair").length;
@@ -64,7 +66,7 @@ export default function RightPanel({ records, onSelectRecord }: RightPanelProps)
     { name: "Under construction", value: underConstruction, color: "#2563eb" },
   ].filter(d => d.value > 0);
 
-  const hwData = HIGHWAY_CORRIDORS.map(h => ({
+  const hwData = reference.highways.map(h => ({
     name: h.id,
     assets: hwCount(records, h.id),
   })).filter(d => d.assets > 0);
@@ -77,6 +79,9 @@ export default function RightPanel({ records, onSelectRecord }: RightPanelProps)
 
   return (
     <>
+      {reference.status === "loading" && <div style={{ fontSize: 11, color: "var(--text-muted)", padding: "8px 12px" }}>Loading highway corridors…</div>}
+      {reference.status === "error" && <div style={{ fontSize: 11, color: "#dc2626", padding: "8px 12px" }}>{reference.error}</div>}
+      {reference.status === "ready" && reference.highways.length === 0 && <div style={{ fontSize: 11, color: "var(--text-muted)", padding: "8px 12px" }}>No highway corridors are loaded.</div>}
       {/* Network Snapshot */}
       <div className="snapshot-strip">
         <div className="snap-stat">

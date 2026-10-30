@@ -5,6 +5,7 @@ import {
   ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid,
   Tooltip as ChartTooltip, Legend, ComposedChart, Area, Line,
 } from "recharts";
+import { useReferenceData } from "@/lib/referenceData";
 import { buildSystemStats } from "@/lib/systemStats";
 
 const CHART_TOOLTIP = {
@@ -65,7 +66,8 @@ function PlaceTable({ rows, empty }: { rows: { name: string; total: number; good
 }
 
 export default function AnalyticsPage({ records }: { records: any[] }) {
-  const stats = useMemo(() => buildSystemStats(records), [records]);
+  const reference = useReferenceData();
+  const stats = useMemo(() => buildSystemStats(records, reference.highways), [records, reference.highways]);
   const { briefing, completeness, signSadc } = stats;
   const total = briefing.total;
   const maxSurveyor = stats.surveyorRows[0]?.count || 1;
@@ -87,6 +89,9 @@ export default function AnalyticsPage({ records }: { records: any[] }) {
         <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 2 }}>
           Counts from the loaded surveys. Coverage is field completeness, not a condition rating. SADC is only counted on road signs that were tagged.
         </div>
+        {reference.status === "loading" && <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 6 }}>Loading highway corridors…</div>}
+        {reference.status === "error" && <div style={{ fontSize: 12, color: "#dc2626", marginTop: 6 }}>{reference.error}</div>}
+        {reference.status === "ready" && reference.highways.length === 0 && <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 6 }}>No highway corridors are loaded.</div>}
       </div>
 
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: 10 }}>

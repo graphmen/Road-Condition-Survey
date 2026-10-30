@@ -12,7 +12,7 @@ import LoginModal from "@/components/LoginModal";
 import FeatureDetailModal from "@/components/FeatureDetailModal";
 import MapErrorBoundary from "@/components/MapErrorBoundary";
 import { useInactivityTimeout, clearInactivityTimestamp } from "@/hooks/useInactivityTimeout";
-import { validateStoredSession, clearAuthSession } from "@/lib/authClient";
+import { validateStoredSession, clearAuthSession, authFetch } from "@/lib/authClient";
 import {
   enrichRecordGeo,
   buildMapGoto,
@@ -169,7 +169,7 @@ export default function Home() {
     if (!silent) setIsLoading(true);
     try {
       const url = force ? "/api/roads?refresh=1" : "/api/roads";
-      const res = await fetch(url, { cache: "no-store" });
+      const res = await authFetch(url, { cache: "no-store" });
       if (!res.ok) throw new Error(`Could not load surveys (HTTP ${res.status}). Try Refresh Data again.`);
       const data = await res.json();
       setRecords(enrichRecordsWithPhotos(data.records || []));

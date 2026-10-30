@@ -309,4 +309,19 @@ for (const name of pointLayers) {
   await assignStyle(name, `${name}_condition`);
 }
 
+const networkSld = `<?xml version="1.0" encoding="UTF-8"?>
+<StyledLayerDescriptor version="1.0.0" xmlns="http://www.opengis.net/sld">
+  <NamedLayer>
+    <Name>road_network_line</Name>
+    <UserStyle>
+      <FeatureTypeStyle>
+        <Rule>${lineSymbol("#6b7280", 1.5)}</Rule>
+      </FeatureTypeStyle>
+    </UserStyle>
+  </NamedLayer>
+</StyledLayerDescriptor>`;
+await ensureStyle("road_network_line", networkSld);
+await ensureLayer("ref_road_network", "ref_road_network");
+await assignStyle("ref_road_network", "road_network_line");
+
 console.log("GeoServer workspace road_condition is ready");

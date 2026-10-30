@@ -1,20 +1,54 @@
-import fs from "fs";
-import path from "path";
+import { randomBytes } from "crypto";
+import { appDb, appDbRead, isAppDbUnavailable } from "./appDb";
 
-/** Outside public/ so the log is never served as a static file. */
-const AUDIT_FILE = path.resolve(process.cwd(), "data", "audit-logs.json");
+const AUDIT_COLUMNS = "id,created_at,user_id,user_email,user_role,action,target_id,target_table,details,ip";
 
-/** Keep the newest 500 entries of who did what to which record or account. */
-export function appendAuditLog(log: Record<string, unknown>): void {
+function textOrNull(value: unknown): string | null {
+  if (value === null || value === undefined || value === "") return null;
+  return String(value);
+}
+
+function detailsOf(value: unknown): Record<string, unknown> | null {
+  if (value && typeof value === "object" && !Array.isArray(value)) return value as Record<string, unknown>;
+  if (value === undefined || value === null) return null;
+  return { value: String(value) };
+}
+
+/**
+ * Newest 500 rows. Older rows stay in the table.
+ * A failed read is an outage, not an empty log.
+ */
+export async function listAuditLogs(): Promise<Record<string, unknown>[]> {
+  return appDbRead<Record<string, unknown>[]>(
+    `app_audit_logs?select=${AUDIT_COLUMNS}&order=created_at.desc&limit=500`
+  );
+}
+
+/** Record who did what. A failed write must not fail the user's action. */
+export async function appendAuditLog(log: Record<string, unknown>): Promise<void> {
+  const entry = {
+    id: typeof log.id === "string" && log.id ? log.id : `log-${Date.now()}-${randomBytes(4).toString("hex")}`,
+    created_at: new Date().toISOString(),
+    user_id: textOrNull(log.user_id),
+    user_email: textOrNull(log.user_email),
+    user_role: textOrNull(log.user_role),
+    action: textOrNull(log.action) || "UNKNOWN",
+    target_id: textOrNull(log.target_id),
+    target_table: textOrNull(log.target_table),
+    details: detailsOf(log.details),
+    ip: textOrNull(log.ip ?? log.ip_address),
+  };
   try {
-    let logs: unknown[] = [];
-    if (fs.existsSync(AUDIT_FILE)) {
-      logs = JSON.parse(fs.readFileSync(AUDIT_FILE, "utf-8"));
-    }
-    logs.unshift({ id: `log-${Date.now()}`, ...log, created_at: new Date().toISOString() });
-    fs.mkdirSync(path.dirname(AUDIT_FILE), { recursive: true });
-    fs.writeFileSync(AUDIT_FILE, JSON.stringify(logs.slice(0, 500), null, 2), "utf-8");
-  } catch (e) {
-    console.error("Error appending audit log:", e);
+    const response = await appDb("app_audit_logs", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Prefer: "return=minimal",
+      },
+      body: JSON.stringify(entry),
+    });
+    if (!response.ok) console.warn("Audit log was not saved:", response.status);
+  } catch (error) {
+    console.warn("Audit log was not saved:", isAppDbUnavailable(error) ? "unavailable" : "error");
   }
 }

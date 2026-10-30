@@ -8,7 +8,8 @@ import {
 import {
   getRecordStatus, getAssetType, getAssetName, formatGpsLabel,
 } from "@/components/helpers";
-import { HIGHWAY_CORRIDORS, groupRecordsByHighway } from "@/lib/highways";
+import { groupRecordsByHighway } from "@/lib/highways";
+import { useReferenceData } from "@/lib/referenceData";
 
 const CHART_TOOLTIP = {
   fontSize: 11,
@@ -64,10 +65,14 @@ export default function HighwaysPage({
   records: any[];
   onSelectRecord?: (r: any) => void;
 }) {
-  const grouped = useMemo(() => groupRecordsByHighway(records), [records]);
+  const reference = useReferenceData();
+  const grouped = useMemo(
+    () => groupRecordsByHighway(records, reference.highways.map((h) => h.id)),
+    [records, reference.highways]
+  );
 
   const corridors = useMemo(() => {
-    return HIGHWAY_CORRIDORS.map((h) => {
+    return reference.highways.map((h) => {
       const rows = grouped[h.id] || [];
       const c = condCounts(rows);
       return {
@@ -81,7 +86,7 @@ export default function HighwaysPage({
         poorAssets: rows.filter((r) => getRecordStatus(r) === "poor"),
       };
     });
-  }, [grouped]);
+  }, [grouped, reference.highways]);
 
   const matched = corridors.reduce((n, h) => n + h.total, 0);
   const worst = [...corridors].filter((h) => h.total >= 20).sort((a, b) => b.poorPct - a.poorPct)[0]
@@ -89,8 +94,18 @@ export default function HighwaysPage({
   const busiest = [...corridors].sort((a, b) => b.total - a.total)[0];
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const activeId = selectedId || busiest?.id || "A1";
+  const activeId = selectedId || busiest?.id || reference.highways[0]?.id || "";
   const selected = corridors.find((h) => h.id === activeId) || corridors[0];
+
+  if (reference.status === "loading") {
+    return <div style={{ padding: 24, color: "var(--text-muted)" }}>Loading highway corridors…</div>;
+  }
+  if (reference.status === "error") {
+    return <div style={{ padding: 24, color: "#dc2626" }}>{reference.error}</div>;
+  }
+  if (!selected) {
+    return <div style={{ padding: 24, color: "var(--text-muted)" }}>No highway corridors are loaded.</div>;
+  }
 
   const showOnMap = (record: any) => {
     if (onSelectRecord) onSelectRecord(record);

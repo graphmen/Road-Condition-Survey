@@ -16,7 +16,7 @@ The MOTID road condition system. Field collectors sync surveys. The dashboard li
 - `backend/` is the FastAPI service and `supabase_schema.sql`. It is not the live dashboard path.
 - Docker runs Postgres/PostGIS, PostgREST, the nginx API, Studio, and GeoServer. See `.aiassistant/rules/data-plane.md`.
 - The map draws from GeoServer WMS. See `.aiassistant/rules/map-geoserver.md`.
-- `public/roads-data.json` is the offline list cache. See `.aiassistant/rules/offline-cache.md`.
+- `data/roads-cache.json` is the offline list cache. It is not served publicly. See `.aiassistant/rules/offline-cache.md`.
 
 ## Layout
 
@@ -28,7 +28,8 @@ mobile/               Collector app
 backend/              FastAPI and supabase_schema.sql
 docker/               GeoServer publisher, nginx, Caddy, SQL grants and views
 scripts/              Local env, Docker up, collector build
-public/               roads-data.json, collector build, downloads
+public/               collector build, downloads
+data/                 roads-cache.json (not public), account seed files
 ```
 
 ## How to change it
