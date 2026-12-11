@@ -77,6 +77,45 @@ def can_delete_user(caller: dict[str, Any] | None, target: dict[str, Any]) -> bo
     )
 
 
+def get_supervisor_role(role: str | None) -> str:
+    """One step up the approval chain — mirrors helpers.getSupervisorRole."""
+    mapping = {
+        "data_collector": "district_coordinator",
+        "district_coordinator": "provincial_coordinator",
+        "provincial_coordinator": "national_coordinator",
+        "national_coordinator": "master_admin",
+        "ict_admin": "master_admin",
+        "master_admin": "master_admin",
+    }
+    return mapping.get(str(role or ""), "master_admin")
+
+
+def _same_area_or_open(caller_area: str | None, request_area: str | None) -> bool:
+    """Match deletions.route.ts sameArea: missing either side counts as in-scope."""
+    if not caller_area or not request_area:
+        return True
+    return caller_area.strip().lower() == request_area.strip().lower()
+
+
+def can_review_deletion(user: dict[str, Any], request: dict[str, Any]) -> bool:
+    """Whether a pending deletion falls under the caller's approval scope."""
+    role = user.get("role")
+    assigned = request.get("assigned_approver_role")
+    if role == "master_admin":
+        return True
+    if role == "national_coordinator":
+        return assigned == "national_coordinator"
+    if role == "provincial_coordinator":
+        return assigned == "provincial_coordinator" and _same_area_or_open(
+            user.get("province"), request.get("province")
+        )
+    if role == "district_coordinator":
+        return assigned == "district_coordinator" and _same_area_or_open(
+            user.get("district"), request.get("district")
+        )
+    return False
+
+
 def provisionable_roles(caller: dict[str, Any]) -> list[str]:
     if is_super_admin(caller) or caller.get("role") == "master_admin":
         return [

@@ -8,10 +8,9 @@ Follow `.aiassistant/rules/project.md` and `.aiassistant/rules/security.md`.
 
 ## Progress: Auth API vs dashboard
 
-- **Auth API (FastAPI)** owns login, `me`, `db-token`, `change-password`, `reset-password`, `recover`, and users admin (`backend/routers/auth.py`, `backend/routers/users.py`). Session HMAC and scrypt hashes must stay byte-compatible with `lib/auth/session.ts` and `lib/auth/password.ts` (shared `AUTH_SECRET`).
-- **Dashboard BFF** keeps `app/api/auth/*` and `app/api/users/*`. When `AUTH_API_URL` is set (Docker `web` → `http://api:8000`), those routes proxy via `lib/auth/proxyToAuthApi.ts`. When unset, the Next handlers still run for local dual-run.
+- **Auth API (FastAPI)** owns login, `me`, `db-token`, passwords, `recover`, users admin, and deletion approvals (`backend/routers/auth.py`, `users.py`, `deletions.py`). Session HMAC and scrypt hashes must stay byte-compatible with `lib/auth/session.ts` and `lib/auth/password.ts` (shared `AUTH_SECRET`).
+- **Dashboard BFF** keeps `app/api/auth/*`, `app/api/users/*`, and `app/api/deletions`. When `AUTH_API_URL` is set (Docker `web` → `http://api:8000`), those routes proxy via `lib/auth/proxyToAuthApi.ts`. When unset, the Next handlers still run for local dual-run.
 - **Collector** signs in through `<server>/api/auth/*` (or `VITE_AUTH_API_URL`). After login it mints a short-lived `db-token` and syncs surveys to Supabase Storage + `submit_survey` — not `/api/roads`. See `.aiassistant/rules/collector.md`.
-- **Deletion approvals** stay on Next (`app/api/deletions`). Do not add a second auth library.
 - **Domains:** browser SPA origin is `https://motid.zingsa.dev` (plus local `:3101`). Data gateway `motid-data.zingsa.dev` and maps `motid-maps.zingsa.dev` are not SPA origins for Auth CORS. Set `CORS_ORIGINS` / `CORS_ALLOWED_ORIGINS` accordingly.
 
 ## Rules
@@ -27,7 +26,7 @@ Follow `.aiassistant/rules/project.md` and `.aiassistant/rules/security.md`.
 - Login gives one message for an unknown name and a wrong password, and checks `is_active` only after the password is right. Five wrong passwords in 15 minutes lock that account (or that unknown name) for 15 minutes with a 429.
 - Auth API validation failures on `/api/auth/*` and `/api/users` must return HTTP 400 with `{ success: false, error: "..." }` (not FastAPI's default 422 `detail` shape).
 - The training account comes from `lib/trainingCredentials.ts` and `mobile/src/lib/trainingCredentials.ts`. It is a shared, published training login. Do not add more shared or default passwords.
-- Smoke: `npm run check:auth`, `check:auth-proxy`, `check:auth-users`.
+- Smoke: `npm run check:auth`, `check:auth-proxy`, `check:auth-users`, `check:auth-deletions`.
 
 ## Known issues
 

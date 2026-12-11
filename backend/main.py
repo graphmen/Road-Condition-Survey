@@ -13,7 +13,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from backend.routers import auth, roads, users
+from backend.routers import auth, deletions, roads, users
 from backend.services.auth_config import auth_secret, cors_origins
 
 # Fail closed early in production when AUTH_SECRET is missing.
@@ -36,14 +36,19 @@ app.add_middleware(
 
 app.include_router(auth.router)
 app.include_router(users.router)
+app.include_router(deletions.router)
 app.include_router(roads.router)
 
 
 @app.exception_handler(RequestValidationError)
 async def auth_validation_handler(request: Request, exc: RequestValidationError):
-    """Map FastAPI 422s on /api/auth/* and /api/users to the Next.js {success,error} contract."""
+    """Map FastAPI 422s on auth/users/deletions to the Next.js {success,error} contract."""
     path = request.url.path
-    if not (path.startswith("/api/auth") or path.startswith("/api/users")):
+    if not (
+        path.startswith("/api/auth")
+        or path.startswith("/api/users")
+        or path.startswith("/api/deletions")
+    ):
         return JSONResponse(status_code=422, content={"detail": exc.errors()})
     path = path.rstrip("/")
     errors = exc.errors()
@@ -57,6 +62,8 @@ async def auth_validation_handler(request: Request, exc: RequestValidationError)
         error = "user_id is required"
     elif path.endswith("/recover"):
         error = "Email, recovery key, and new password are required."
+    elif path.startswith("/api/deletions"):
+        error = "Invalid action"
     elif path.startswith("/api/users"):
         error = "Invalid request body"
     else:

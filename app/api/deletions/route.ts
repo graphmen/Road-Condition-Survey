@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { DeletionRequest, UserProfile, getSupervisorRole } from "@/components/helpers";
 import { appDb, appDbRead } from "@/lib/auth/appDb";
 import { appendAuditLog } from "@/lib/auth/auditLog";
+import { proxyAuthIfConfigured } from "@/lib/auth/proxyToAuthApi";
 import { authenticateRequest, authFailure, forbidden, unauthorized } from "@/lib/auth/requestAuth";
 
 function text(value: unknown): string | undefined {
@@ -102,6 +103,9 @@ function failed(error: unknown) {
 
 /** GET /api/deletions — List deletion requests assigned to caller role/jurisdiction */
 export async function GET(request: Request) {
+  const proxied = await proxyAuthIfConfigured(request, "/api/deletions");
+  if (proxied) return proxied;
+
   try {
     const auth = await authenticateRequest(request);
     if (!auth) return unauthorized();
@@ -118,6 +122,9 @@ export async function GET(request: Request) {
 
 /** POST /api/deletions — Submit a new deletion request or review an existing request */
 export async function POST(request: Request) {
+  const proxied = await proxyAuthIfConfigured(request, "/api/deletions");
+  if (proxied) return proxied;
+
   try {
     const auth = await authenticateRequest(request);
     if (!auth) return unauthorized();

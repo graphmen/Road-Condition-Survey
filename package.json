@@ -13,7 +13,8 @@
     "check:apk": "node scripts/check-sync-payload.mjs && node scripts/check-survey-row.mjs && node scripts/check-road-snap.mjs && node scripts/check-collector-client.mjs && node scripts/check-direct-writes.mjs && node scripts/check-app-users.mjs && node scripts/check-collector-api.mjs",
     "check:auth": "node scripts/check-auth-api.mjs",
     "check:auth-proxy": "node scripts/check-auth-proxy.mjs",
-    "check:auth-users": "node scripts/check-auth-users.mjs"
+    "check:auth-users": "node scripts/check-auth-users.mjs",
+    "check:auth-deletions": "node scripts/check-auth-deletions.mjs"
   },
   "dependencies": {
     "framer-motion": "^11.2.10",
