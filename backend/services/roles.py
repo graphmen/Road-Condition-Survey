@@ -1,7 +1,16 @@
-"""Role helpers — mirrors components/helpers.ts for password reset checks."""
+"""Role helpers — mirrors components/helpers.ts + usersStore.provisionableRoles."""
 from __future__ import annotations
 
 from typing import Any
+
+ROLE_LABELS = {
+    "master_admin": "Master Admin (National ICT)",
+    "ict_admin": "ICT Team Member",
+    "national_coordinator": "National Coordinator",
+    "provincial_coordinator": "Provincial Coordinator",
+    "district_coordinator": "District Coordinator",
+    "data_collector": "Data Collector (Field Surveyor)",
+}
 
 
 def is_super_admin(user: dict[str, Any] | None) -> bool:
@@ -58,3 +67,64 @@ def can_reset_user_password(caller: dict[str, Any] | None, target: dict[str, Any
         and caller.get("role") in {"master_admin", "ict_admin"}
         and can_administer_user(caller, target)
     )
+
+
+def can_delete_user(caller: dict[str, Any] | None, target: dict[str, Any]) -> bool:
+    return bool(
+        caller
+        and caller.get("role") in {"master_admin", "ict_admin"}
+        and can_administer_user(caller, target)
+    )
+
+
+def provisionable_roles(caller: dict[str, Any]) -> list[str]:
+    if is_super_admin(caller) or caller.get("role") == "master_admin":
+        return [
+            "master_admin",
+            "ict_admin",
+            "national_coordinator",
+            "provincial_coordinator",
+            "district_coordinator",
+            "data_collector",
+        ]
+    if caller.get("role") == "ict_admin":
+        return [
+            "national_coordinator",
+            "provincial_coordinator",
+            "district_coordinator",
+            "data_collector",
+        ]
+    if caller.get("role") == "national_coordinator":
+        return ["provincial_coordinator"]
+    if caller.get("role") == "provincial_coordinator":
+        return ["district_coordinator"]
+    if caller.get("role") == "district_coordinator":
+        return ["data_collector"]
+    return []
+
+
+def scope_users_for_caller(
+    all_users: list[dict[str, Any]], caller: dict[str, Any]
+) -> list[dict[str, Any]]:
+    from backend.services.users import strip_secrets
+
+    scoped = [strip_secrets(u) for u in all_users]
+    if is_super_admin(caller) or caller.get("role") in {"master_admin", "ict_admin"}:
+        return scoped
+    if caller.get("role") == "provincial_coordinator" and caller.get("province"):
+        province = str(caller["province"]).lower()
+        return [
+            u
+            for u in scoped
+            if not u.get("province") or str(u["province"]).lower() == province
+        ]
+    if caller.get("role") == "district_coordinator" and caller.get("district"):
+        district = str(caller["district"]).lower()
+        return [
+            u
+            for u in scoped
+            if not u.get("district") or str(u["district"]).lower() == district
+        ]
+    if caller.get("role") == "national_coordinator":
+        return scoped
+    return []

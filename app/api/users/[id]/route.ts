@@ -9,6 +9,7 @@ import {
   type UserRole,
 } from "@/components/helpers";
 import { authenticateRequest, authFailure, unauthorized, forbidden } from "@/lib/auth/requestAuth";
+import { proxyAuthIfConfigured } from "@/lib/auth/proxyToAuthApi";
 import {
   deleteUserById,
   findUserById,
@@ -42,6 +43,9 @@ function readText(value: unknown, label: string, max: number): string | { error:
 
 /** GET /api/users/:id — one account the caller is allowed to see. */
 export async function GET(request: Request, { params }: RouteContext) {
+  const proxied = await proxyAuthIfConfigured(request, `/api/users/${params.id}`);
+  if (proxied) return proxied;
+
   let auth;
   try {
     auth = await authenticateRequest(request);
@@ -72,6 +76,9 @@ export async function GET(request: Request, { params }: RouteContext) {
  * unblock, require a password change, or sign the account out everywhere.
  */
 export async function PATCH(request: Request, { params }: RouteContext) {
+  const proxied = await proxyAuthIfConfigured(request, `/api/users/${params.id}`);
+  if (proxied) return proxied;
+
   let auth;
   try {
     auth = await authenticateRequest(request);
@@ -213,6 +220,9 @@ export async function PATCH(request: Request, { params }: RouteContext) {
 
 /** DELETE /api/users/:id — remove an account permanently. */
 export async function DELETE(request: Request, { params }: RouteContext) {
+  const proxied = await proxyAuthIfConfigured(request, `/api/users/${params.id}`);
+  if (proxied) return proxied;
+
   let auth;
   try {
     auth = await authenticateRequest(request);

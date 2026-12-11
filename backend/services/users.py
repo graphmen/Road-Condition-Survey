@@ -6,6 +6,32 @@ from urllib.parse import quote
 
 from backend.services.app_db import AppDbUnavailable, app_db, app_db_read
 
+WRITE_FIELDS = (
+    "id",
+    "email",
+    "username",
+    "full_name",
+    "phone_number",
+    "role",
+    "province",
+    "district",
+    "created_by",
+    "is_active",
+    "must_change_password",
+    "is_super_admin",
+    "is_training_account",
+    "password_hash",
+    "last_login_at",
+    "sessions_revoked_at",
+    "created_at",
+    "updated_at",
+)
+
+
+class UserAlreadyExists(Exception):
+    """Email already taken — mirrors lib/auth/usersStore.UserAlreadyExists."""
+
+
 USER_COLUMNS = ",".join(
     [
         "id",
@@ -124,8 +150,46 @@ async def find_user_by_email_or_username(query: str) -> dict[str, Any] | None:
     return None
 
 
-async def update_user_by_id(user_id: str, patch: dict[str, Any]) -> dict[str, Any] | None:
-    body = {k: v for k, v in patch.items() if k != "id" and v is not None}
+def _to_row(user: dict[str, Any]) -> dict[str, Any]:
+    row: dict[str, Any] = {}
+    for key in WRITE_FIELDS:
+        if key not in user:
+            continue
+        value = user[key]
+        if value is None and key == "id":
+            continue
+        if value is None:
+            continue
+        row[key] = value
+    return row
+
+
+async def create_user(user: dict[str, Any]) -> dict[str, Any]:
+    response = await app_db(
+        "app_users",
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "Prefer": "return=representation",
+        },
+        json=_to_row(user),
+    )
+    if response.status_code == 409:
+        raise UserAlreadyExists()
+    if response.status_code >= 400:
+        print(f"Create user failed: {response.status_code}")
+        raise AppDbUnavailable()
+    rows = response.json()
+    return from_row(rows[0])
+
+
+async def update_user_by_id(
+    user_id: str, patch: dict[str, Any], *, allow_null: bool = False
+) -> dict[str, Any] | None:
+    if allow_null:
+        body = {k: v for k, v in patch.items() if k != "id"}
+    else:
+        body = {k: v for k, v in patch.items() if k != "id" and v is not None}
     if not body:
         return await find_user_by_id(user_id)
     response = await app_db(
@@ -144,3 +208,16 @@ async def update_user_by_id(user_id: str, patch: dict[str, Any]) -> dict[str, An
     if not rows:
         return None
     return from_row(rows[0])
+
+
+async def delete_user_by_id(user_id: str) -> bool:
+    response = await app_db(
+        f"app_users?id=eq.{quote(user_id, safe='')}",
+        method="DELETE",
+        headers={"Prefer": "return=representation"},
+    )
+    if response.status_code >= 400:
+        print(f"Delete user failed: {response.status_code}")
+        raise AppDbUnavailable()
+    rows = response.json()
+    return bool(isinstance(rows, list) and len(rows) > 0)

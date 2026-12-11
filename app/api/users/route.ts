@@ -11,6 +11,7 @@ import {
   generateTempPassword,
   hashPassword,
 } from "@/lib/auth/password";
+import { proxyAuthIfConfigured } from "@/lib/auth/proxyToAuthApi";
 import {
   createUser,
   isUserAlreadyExists,
@@ -44,6 +45,9 @@ function scopeUsersForCaller(allUsers: StoredUser[], caller: UserProfile): UserP
 
 /** GET /api/users — List users (authenticated, scoped) */
 export async function GET(request: Request) {
+  const proxied = await proxyAuthIfConfigured(request, "/api/users");
+  if (proxied) return proxied;
+
   try {
     const auth = await authenticateRequest(request);
     if (!auth) return unauthorized();
@@ -66,6 +70,9 @@ export async function GET(request: Request) {
 
 /** POST /api/users — Provision a new account with temporary password */
 export async function POST(request: Request) {
+  const proxied = await proxyAuthIfConfigured(request, "/api/users");
+  if (proxied) return proxied;
+
   let auth;
   try {
     auth = await authenticateRequest(request);

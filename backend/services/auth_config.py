@@ -6,14 +6,49 @@ import os
 SIGN_IN_UNAVAILABLE_ERROR = "Sign-in is unavailable right now. Try again shortly."
 DEFAULT_AUTH_SECRET = "zim-roads-dev-secret-change-in-production"
 
+# Browser origins that may call Auth API directly (dashboard + local dual-run).
+# motid-data / motid-maps are gateways, not SPA origins.
+DEFAULT_CORS_ORIGINS = (
+    "http://127.0.0.1:3101,"
+    "http://localhost:3101,"
+    "https://motid.zingsa.dev"
+)
+
 
 def env(name: str, default: str = "") -> str:
     value = os.environ.get(name)
     return value.strip() if isinstance(value, str) else default
 
 
+def is_production() -> bool:
+    return env("APP_ENV").lower() == "production" or env("NODE_ENV").lower() == "production"
+
+
 def auth_secret() -> str:
-    return env("AUTH_SECRET") or DEFAULT_AUTH_SECRET
+    secret = env("AUTH_SECRET")
+    if secret:
+        return secret
+    if is_production():
+        raise RuntimeError("AUTH_SECRET is required when APP_ENV=production (or NODE_ENV=production)")
+    return DEFAULT_AUTH_SECRET
+
+
+def master_recovery_key() -> str | None:
+    """Emergency super-admin recovery key. No hardcoded default."""
+    key = env("MASTER_RECOVERY_KEY")
+    return key or None
+
+
+def cors_allow_all() -> bool:
+    return env("CORS_ALLOW_ALL").lower() in {"1", "true", "yes"}
+
+
+def cors_origins() -> list[str]:
+    """Comma-separated allowlist from CORS_ORIGINS or CORS_ALLOWED_ORIGINS."""
+    if cors_allow_all():
+        return ["*"]
+    raw = env("CORS_ORIGINS") or env("CORS_ALLOWED_ORIGINS") or DEFAULT_CORS_ORIGINS
+    return [part.strip() for part in raw.split(",") if part.strip()]
 
 
 def supabase_url() -> str:

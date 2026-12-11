@@ -3,7 +3,12 @@ import { createHmac, timingSafeEqual } from "crypto";
 const TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
 function getAuthSecret(): string {
-  return process.env.AUTH_SECRET || "zim-roads-dev-secret-change-in-production";
+  const secret = process.env.AUTH_SECRET;
+  if (secret) return secret;
+  if (process.env.APP_ENV === "production" || process.env.NODE_ENV === "production") {
+    throw new Error("AUTH_SECRET is required in production");
+  }
+  return "zim-roads-dev-secret-change-in-production";
 }
 
 /** Issue a signed session token for a user id. */

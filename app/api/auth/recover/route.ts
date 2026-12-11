@@ -1,19 +1,34 @@
+import { createHmac, timingSafeEqual } from "crypto";
 import { NextResponse } from "next/server";
 import { hashPassword } from "@/lib/auth/password";
+import { proxyAuthIfConfigured } from "@/lib/auth/proxyToAuthApi";
 import { authFailure } from "@/lib/auth/requestAuth";
+import { appendAuditLog } from "@/lib/auth/auditLog";
 import {
   findUserByEmailOrUsername,
   updateUserById,
 } from "@/lib/auth/usersStore";
 
-const RECOVERY_KEY =
-  process.env.MASTER_RECOVERY_KEY || "ZimRoads-Master-Recovery-2026";
+function recoveryKeyConfigured(): string | null {
+  const key = process.env.MASTER_RECOVERY_KEY;
+  return typeof key === "string" && key.trim() ? key.trim() : null;
+}
+
+/** Fixed-length digests so key length cannot leak via compare. */
+function recoveryKeyMatches(provided: string, configured: string): boolean {
+  const a = createHmac("sha256", "recover").update(provided).digest();
+  const b = createHmac("sha256", "recover").update(configured).digest();
+  return a.length === b.length && timingSafeEqual(a, b);
+}
 
 /**
  * Emergency recovery when Super Master Admin forgot password.
  * Requires recovery key + registered super-admin email.
  */
 export async function POST(request: Request) {
+  const proxied = await proxyAuthIfConfigured(request, "/api/auth/recover");
+  if (proxied) return proxied;
+
   try {
     const body = await request.json();
     const { email, recovery_key, new_password } = body;
@@ -25,7 +40,15 @@ export async function POST(request: Request) {
       );
     }
 
-    if (String(recovery_key) !== RECOVERY_KEY) {
+    const configured = recoveryKeyConfigured();
+    if (!configured) {
+      return NextResponse.json(
+        { success: false, error: "Recovery is not configured on this server." },
+        { status: 503 }
+      );
+    }
+
+    if (!recoveryKeyMatches(String(recovery_key), configured)) {
       return NextResponse.json(
         { success: false, error: "Invalid recovery key." },
         { status: 403 }
@@ -47,9 +70,20 @@ export async function POST(request: Request) {
       );
     }
 
+    const now = new Date().toISOString();
     await updateUserById(user.id, {
       password_hash: hashPassword(String(new_password)),
       must_change_password: false,
+      sessions_revoked_at: now,
+      updated_at: now,
+    });
+
+    await appendAuditLog({
+      user_id: user.id,
+      user_role: user.role,
+      action: "USER_PASSWORD_RECOVERED",
+      target_id: user.id,
+      target_table: "users",
     });
 
     return NextResponse.json({

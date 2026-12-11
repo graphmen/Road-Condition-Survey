@@ -1,6 +1,8 @@
-"""Auth API — parity with Next.js /api/auth/* (login, me, db-token, passwords)."""
+"""Auth API — parity with Next.js /api/auth/* (login, me, db-token, passwords, recover)."""
 from __future__ import annotations
 
+import hashlib
+import hmac
 from datetime import datetime, timezone
 from typing import Any
 
@@ -12,6 +14,7 @@ from backend.services.app_db import is_app_db_unavailable
 from backend.services.audit import append_audit_log
 from backend.services.auth_config import (
     SIGN_IN_UNAVAILABLE_ERROR,
+    master_recovery_key,
     supabase_anon_key,
     supabase_public_url,
 )
@@ -29,8 +32,9 @@ from backend.services.password import (
     unknown_user_hash,
     verify_password,
 )
+from backend.services.request_auth import authenticate_request
 from backend.services.roles import can_reset_user_password
-from backend.services.session import create_session_token, read_session_token
+from backend.services.session import create_session_token
 from backend.services.users import (
     find_user_by_email_or_username,
     find_user_by_id,
@@ -69,36 +73,14 @@ class ResetPasswordBody(BaseModel):
     new_password: str | None = None
 
 
+class RecoverBody(BaseModel):
+    email: str | None = None
+    recovery_key: str | None = None
+    new_password: str | None = None
+
+
 def _json(status: int, payload: dict[str, Any]) -> JSONResponse:
     return JSONResponse(status_code=status, content=payload)
-
-
-def _bearer(request: Request) -> str | None:
-    auth = request.headers.get("authorization") or request.headers.get("Authorization")
-    if not auth:
-        return None
-    parts = auth.split(None, 1)
-    if len(parts) != 2 or parts[0].lower() != "bearer":
-        return None
-    return parts[1].strip() or None
-
-
-async def _authenticate(request: Request) -> dict[str, Any] | None:
-    session = read_session_token(_bearer(request))
-    if not session:
-        return None
-    stored = await find_user_by_id(session["userId"])
-    if not stored or not stored.get("is_active"):
-        return None
-    revoked_raw = stored.get("sessions_revoked_at")
-    if revoked_raw:
-        try:
-            revoked_at = datetime.fromisoformat(str(revoked_raw).replace("Z", "+00:00"))
-            if session["issuedAt"] < revoked_at.timestamp() * 1000:
-                return None
-        except ValueError:
-            pass
-    return {"user": strip_secrets(stored), "stored": stored}
 
 
 def _auth_failure(error: object) -> JSONResponse | None:
@@ -180,7 +162,7 @@ async def login(body: LoginBody):
 @router.get("/me")
 async def me(request: Request):
     try:
-        auth = await _authenticate(request)
+        auth = await authenticate_request(request)
         if not auth:
             return _json(401, {"success": False, "error": "Session expired. Please sign in again."})
         return _json(200, {"success": True, "user": auth["user"]})
@@ -194,7 +176,7 @@ async def me(request: Request):
 @router.post("/db-token")
 async def db_token(request: Request):
     try:
-        auth = await _authenticate(request)
+        auth = await authenticate_request(request)
         if not auth:
             return _json(
                 401,
@@ -228,7 +210,7 @@ async def db_token(request: Request):
 @router.post("/change-password")
 async def change_password(request: Request, body: ChangePasswordBody):
     try:
-        auth = await _authenticate(request)
+        auth = await authenticate_request(request)
         if not auth:
             return _json(401, {"success": False, "error": "Authentication required"})
 
@@ -266,7 +248,7 @@ async def change_password(request: Request, body: ChangePasswordBody):
 @router.post("/reset-password")
 async def reset_password(request: Request, body: ResetPasswordBody):
     try:
-        auth = await _authenticate(request)
+        auth = await authenticate_request(request)
         if not auth:
             return _json(401, {"success": False, "error": "Authentication required"})
 
@@ -329,4 +311,85 @@ async def reset_password(request: Request, body: ResetPasswordBody):
         if down:
             return down
         msg = str(exc) if isinstance(exc, Exception) else "Reset failed"
+        return _json(500, {"success": False, "error": msg})
+
+
+@router.post("/recover")
+async def recover(body: RecoverBody):
+    try:
+        email = body.email
+        recovery_key = body.recovery_key
+        new_password = body.new_password
+        if not email or not recovery_key or not new_password:
+            return _json(
+                400,
+                {
+                    "success": False,
+                    "error": "Email, recovery key, and new password are required.",
+                },
+            )
+
+        configured = master_recovery_key()
+        if not configured:
+            return _json(
+                503,
+                {"success": False, "error": "Recovery is not configured on this server."},
+            )
+        # Hash both sides so length mismatch cannot leak key length.
+        provided_digest = hmac.new(
+            b"recover", str(recovery_key).encode("utf-8"), hashlib.sha256
+        ).digest()
+        configured_digest = hmac.new(
+            b"recover", configured.encode("utf-8"), hashlib.sha256
+        ).digest()
+        if not hmac.compare_digest(provided_digest, configured_digest):
+            return _json(403, {"success": False, "error": "Invalid recovery key."})
+
+        if len(str(new_password)) < 8:
+            return _json(
+                400,
+                {"success": False, "error": "New password must be at least 8 characters."},
+            )
+
+        user = await find_user_by_email_or_username(str(email))
+        if not user or not user.get("is_super_admin"):
+            return _json(
+                404,
+                {
+                    "success": False,
+                    "error": "Super Master Admin account not found for this email.",
+                },
+            )
+
+        now = datetime.now(tz=timezone.utc).isoformat().replace("+00:00", "Z")
+        await update_user_by_id(
+            user["id"],
+            {
+                "password_hash": hash_password(str(new_password)),
+                "must_change_password": False,
+                "sessions_revoked_at": now,
+                "updated_at": now,
+            },
+        )
+        await append_audit_log(
+            {
+                "user_id": user.get("id"),
+                "user_role": user.get("role"),
+                "action": "USER_PASSWORD_RECOVERED",
+                "target_id": user["id"],
+                "target_table": "users",
+            }
+        )
+        return _json(
+            200,
+            {
+                "success": True,
+                "message": "Super Master Admin password recovered. Sign in with your new password.",
+            },
+        )
+    except Exception as exc:  # noqa: BLE001
+        down = _auth_failure(exc)
+        if down:
+            return down
+        msg = str(exc) if isinstance(exc, Exception) else "Recovery failed"
         return _json(500, {"success": False, "error": msg})
