@@ -186,6 +186,15 @@ async def db_token(request: Request):
                 },
             )
 
+        if auth["stored"].get("must_change_password"):
+            return _json(
+                403,
+                {
+                    "success": False,
+                    "error": "You must change your password before accessing survey data.",
+                },
+            )
+
         if not db_token_service.is_configured():
             return _json(503, {"success": False, "error": "Survey upload tokens are not configured"})
 

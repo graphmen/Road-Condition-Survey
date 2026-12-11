@@ -80,6 +80,7 @@ export default function Home() {
   // Active user session state
   const [currentUser, setCurrentUser] = useState<UserProfile>(EMPTY_USER);
   const [isAuthenticated, setIsAuthenticated] = useState<boolean | null>(null);
+  const [restoredPasswordChangeUser, setRestoredPasswordChangeUser] = useState<UserProfile | null>(null);
 
   const [activeModule, setActiveModule]       = useState<NavModule>("assets");
   const [fullPageModule, setFullPageModule]   = useState<NavModule | null>(null);
@@ -104,8 +105,10 @@ export default function Home() {
     validateStoredSession().then((user) => {
       if (user) {
         setCurrentUser(user);
-        setIsAuthenticated(true);
+        setRestoredPasswordChangeUser(user.must_change_password ? user : null);
+        setIsAuthenticated(!user.must_change_password);
       } else {
+        setRestoredPasswordChangeUser(null);
         setIsAuthenticated(false);
       }
     });
@@ -116,6 +119,7 @@ export default function Home() {
     clearInactivityTimestamp();
     setCurrentUser(EMPTY_USER);
     setIsAuthenticated(false);
+    setRestoredPasswordChangeUser(null);
     setToast({ message: "You have been signed out.", type: "info" });
   };
 
@@ -219,6 +223,13 @@ export default function Home() {
     if (!navHydrated) return;
     sessionStorage.setItem(NAV_STORAGE_KEY, activeModule);
   }, [navHydrated, activeModule]);
+
+  useEffect(() => {
+    if (isAuthenticated !== true || canAccessSystemObservability(currentUser) || fullPageModule !== "system") return;
+    setFullPageModule(null);
+    setActiveModule("assets");
+    setInnerOpen(true);
+  }, [isAuthenticated, currentUser, fullPageModule]);
 
   // Survey / Database / Gallery page from the API. Skip the full 2k-record dump until the map needs it.
   useEffect(() => {
@@ -485,9 +496,11 @@ export default function Home() {
       {/* Render Login Screen Overlay when unauthenticated */}
       {isAuthenticated === false && (
         <LoginModal
+          forcedPasswordChangeUser={restoredPasswordChangeUser}
           onLoginSuccess={(user) => {
             setCurrentUser(user);
             setIsAuthenticated(true);
+            setRestoredPasswordChangeUser(null);
             setToast({ message: `Welcome back, ${user.full_name}!`, type: "success" });
           }}
         />

@@ -1,0 +1,11 @@
+apiVersion: 1
+
+providers:
+  - name: RoadCondition
+    orgId: 1
+    folder: Road Condition
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 30
+    options:
+      path: /var/lib/grafana/dashboards

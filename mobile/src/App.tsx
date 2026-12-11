@@ -12,6 +12,7 @@ import type { SegmentGeometry } from "./components/SegmentTracker";
 import { SurveyProgressPanel } from "./components/SurveyProgressPanel";
 import { MyProgressPage } from "./components/MyProgressPage";
 import { LoginScreen } from "./components/LoginScreen";
+import { ChangePasswordScreen } from "./components/ChangePasswordScreen";
 import {
   getMobileUser,
   getMobileAuthToken,
@@ -3027,6 +3028,22 @@ export default function App() {
         serverUrl={serverUrl}
         onServerUrlChange={setServerUrl}
         onLoginSuccess={handleAuthLogin}
+      />
+    );
+  }
+
+  if (authUser.must_change_password) {
+    return (
+      <ChangePasswordScreen
+        key={authUser.id}
+        serverUrl={serverUrl}
+        user={authUser}
+        onPasswordChanged={(user) => {
+          setAuthUser(user);
+          setDefaultSurveyor(user.full_name);
+          setSurveyorName(user.full_name);
+        }}
+        onSignOut={handleAuthLogout}
       />
     );
   }

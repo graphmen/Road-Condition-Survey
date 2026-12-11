@@ -4,6 +4,7 @@ import { resolveAuthApiBase } from "./serverConfig.ts";
 export type MobileUserRole =
   | "master_admin"
   | "ict_admin"
+  | "developer"
   | "national_coordinator"
   | "provincial_coordinator"
   | "district_coordinator"
@@ -91,6 +92,7 @@ export async function validateMobileSession(apiBase: string): Promise<MobileUser
 export const MOBILE_ROLE_LABELS: Record<MobileUserRole, string> = {
   master_admin: "Master Admin",
   ict_admin: "ICT Team",
+  developer: "System Developer",
   national_coordinator: "National Coordinator",
   provincial_coordinator: "Provincial Coordinator",
   district_coordinator: "District Coordinator",

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Search, Download, Map, TrendingUp, BarChart2, ClipboardCheck, Database, Camera, FileText, BookOpen, LayoutDashboard } from "lucide-react";
+import { Search, Map, TrendingUp, BarChart2, ClipboardCheck, Database, Camera, FileText, BookOpen, LayoutDashboard } from "lucide-react";
 import {
   getAssetType, getAssetName, getRecordStatus, getCategoryKey, formatStatusLabel, getSadcValue, getStatusColor,
   formatGpsLabel,
@@ -290,62 +290,6 @@ function DatabaseInner({ records, onSelectRecord, selectedRecord }: { records: a
 }
 
 // -----------------------------------------------------------
-// --- Export panel ------------------------------------------
-// -----------------------------------------------------------
-function ExportInner({ records }: { records: any[] }) {
-  const [fmt, setFmt] = useState("csv");
-  const [road, setRoad] = useState("all");
-
-  const roads = Array.from(new Set(records.map(r => r.road_name).filter(Boolean)));
-
-  const handleExport = () => {
-    const filtered = road === "all" ? records : records.filter(r => r.road_name === road);
-    const headers = ["id","asset_name","asset_type","road_name","condition","survey_date","surveyor_name","latitude","longitude"];
-    const rows = filtered.map(r => {
-      const cond = getRecordStatus(r);
-      const lat = r._geolocation?.[0] ?? "";
-      const lng = r._geolocation?.[1] ?? "";
-      return [r._id ?? "", getAssetName(r), getAssetType(r), r.road_name ?? "", cond, r.survey_date ?? "", r.surveyor_name ?? "", lat, lng].join(",");
-    });
-    const csv = [headers.join(","), ...rows].join("\n");
-    const blob = new Blob([csv], { type: "text/csv" });
-    const a = document.createElement("a"); a.href = URL.createObjectURL(blob);
-    a.download = `roads_data_${new Date().toISOString().slice(0,10)}.csv`; a.click();
-  };
-
-  return (
-    <div className="tab-content" style={{ paddingTop: 14 }}>
-      <div style={{ fontSize: 11, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.7px", color: "var(--text-muted)", marginBottom: 8 }}>Export Dataset</div>
-      <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-        <div>
-          <div style={{ fontSize: 10, fontWeight: 700, color: "var(--text-muted)", textTransform: "uppercase", marginBottom: 5 }}>Format</div>
-          <select className="select-sm" style={{ width: "100%" }} value={fmt} onChange={e => setFmt(e.target.value)}>
-            <option value="csv">CSV (Comma-Separated)</option>
-            <option value="json">JSON</option>
-          </select>
-        </div>
-        <div>
-          <div style={{ fontSize: 10, fontWeight: 700, color: "var(--text-muted)", textTransform: "uppercase", marginBottom: 5 }}>Filter by Highway</div>
-          <select className="select-sm" style={{ width: "100%" }} value={road} onChange={e => setRoad(e.target.value)}>
-            <option value="all">All Highways</option>
-            {roads.map(r => <option key={r} value={r}>{r}</option>)}
-          </select>
-        </div>
-        <div style={{ background: "var(--bg-app)", border: "1px solid var(--border)", borderRadius: "var(--radius-md)", padding: "10px 12px" }}>
-          <div style={{ fontSize: 11, color: "var(--text-muted)" }}>Records to export:</div>
-          <div style={{ fontFamily: "var(--font-title)", fontSize: 24, fontWeight: 800, color: "var(--green)" }}>
-            {road === "all" ? records.length : records.filter(r => r.road_name === road).length}
-          </div>
-        </div>
-        <button className="btn-download" style={{ width: "100%", justifyContent: "center", padding: "12px" }} onClick={handleExport}>
-          <Download size={14} /> Download {fmt.toUpperCase()}
-        </button>
-      </div>
-    </div>
-  );
-}
-
-// -----------------------------------------------------------
 // --- Main InnerPanel ---------------------------------------
 // -----------------------------------------------------------
 export default function InnerPanel({
@@ -393,7 +337,7 @@ export default function InnerPanel({
       gallery:   { icon: <Camera size={15} className="inner-panel-title-icon" />, label: "Photo Gallery" },
       reports:   { icon: <FileText size={15} className="inner-panel-title-icon" />, label: "Reports Generator" },
       documents: { icon: <BookOpen size={15} className="inner-panel-title-icon" />, label: "Manuals & Documents" },
-      export:    { icon: <Download size={15} className="inner-panel-title-icon" />, label: "Export Data" },
+      export:    { icon: <FileText size={15} className="inner-panel-title-icon" />, label: "Export Data" },
       settings:  { icon: null, label: "Settings" },
     };
     return map[module] ?? { icon: null, label: module };
@@ -492,7 +436,7 @@ export default function InnerPanel({
     );
   }
 
-  // --- Export module ----------------------------------------
+  // --- Export module (downloads only on the full Export page) ---
   if (module === "export") {
     return (
       <>
@@ -500,7 +444,12 @@ export default function InnerPanel({
           <div className="inner-panel-title">{icon}{label}</div>
         </div>
         <div className="inner-panel-body">
-          <ExportInner records={records} />
+          <div className="tab-content" style={{ paddingTop: 14 }}>
+            <div style={{ fontSize: 12, color: "var(--text-secondary)", lineHeight: 1.5 }}>
+              Dataset downloads (CSV, JSON, GeoJSON, KML) are available only on the{" "}
+              <strong style={{ color: "var(--text-primary)" }}>Export</strong> page in the main navigation.
+            </div>
+          </div>
         </div>
       </>
     );
@@ -590,26 +539,6 @@ export default function InnerPanel({
         <button className="page-btn" onClick={() => setPage(p => Math.max(0,p-1))} disabled={page === 0}>← Prev</button>
         <span>Page {page+1} / {Math.max(1,pages)} ({filtered.length})</span>
         <button className="page-btn" onClick={() => setPage(p => Math.min(pages-1,p+1))} disabled={page >= pages-1}>Next →</button>
-      </div>
-
-      <div className="panel-footer-strip">
-        <div className="panel-footer-label">Export Dataset</div>
-        <div className="export-row">
-          <select className="select-sm">
-            <option>CSV</option>
-            <option>JSON</option>
-          </select>
-          <button className="btn-download" onClick={() => {
-            const headers = ["asset_name","asset_type","road_name","condition","survey_date","surveyor_name"];
-            const rows = filtered.map(r => [getAssetName(r), getAssetType(r), r.road_name ?? "", getRecordStatus(r), r.survey_date ?? "", r.surveyor_name ?? ""].join(","));
-            const csv = [headers.join(","), ...rows].join("\n");
-            const blob = new Blob([csv], {type:"text/csv"});
-            const a = document.createElement("a"); a.href = URL.createObjectURL(blob);
-            a.download = "roads_export.csv"; a.click();
-          }}>
-            <Download size={12} /> Download ({filtered.length})
-          </button>
-        </div>
       </div>
     </>
   );

@@ -4074,7 +4074,7 @@ const MODULE_TITLES: Record<string, string> = {
   users: "User accounts",
   approvals: "Deletion approvals",
   settings: "Account & Administration",
-  system: "System health",
+  system: "System observability",
 };
 
 const MODULE_ICONS: Record<string, React.ReactNode> = {
@@ -4119,7 +4119,7 @@ export default function FullPageModule({ module, records, onSelectRecord, onClos
   return (
     <div style={{ position: "absolute", inset: 0, background: "var(--bg-app)", display: "flex", flexDirection: "column", zIndex: 1000 }}>
       {/* Module header bar (Settings, Users and Approvals share the Settings header) */}
-      {module !== "settings" && module !== "users" && module !== "approvals" && (
+      {module !== "settings" && module !== "users" && module !== "approvals" && module !== "system" && (
       <div style={{ background: "#fff", borderBottom: "2px solid var(--gold)", padding: "10px 20px", display: "flex", alignItems: "center", justifyContent: "space-between", flexShrink: 0, boxShadow: "var(--shadow-sm)" }}>
         <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
           <div style={{ width: 4, height: 22, background: "var(--green)", borderRadius: 2 }} />
@@ -4177,7 +4177,7 @@ export default function FullPageModule({ module, records, onSelectRecord, onClos
             onToast={onToast}
           />
         )}
-        {module === "system" && <SystemPage />}
+        {module === "system" && <SystemPage onClose={onClose} lastSynced={lastSynced} onToast={onToast} />}
       </div>
     </div>
   );

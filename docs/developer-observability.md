@@ -1,4 +1,4 @@
-# Developer System health
+# Developer System observability
 
 System observability is available only to an active user whose role is `developer` (System Developer). Both `components/helpers.ts` (`canAccessSystemObservability`) and `backend/services/roles.py` (`can_access_system_observability`) enforce this role. Training status and administrative roles do not grant access.
 
@@ -6,16 +6,67 @@ System observability is available only to an active user whose role is `develope
 
 Sign in to the dashboard with a developer account, then select **System** in the left navigation. A saved System page is discarded on reload if the current account is not a developer. The API independently enforces the same gate; hiding navigation is not the security boundary.
 
-## Health API
+The System page shows a single header chrome (no duplicate module bar), then:
 
-`GET /api/system/health` requires the normal dashboard bearer session:
+- Situation banner and compact KPIs
+- Performance panels: Machine, Network, Traffic, Storage (Prometheus / node-exporter when the overlay is up)
+- Live service health cards
+- Audit / traffic trend charts (Recharts)
+- Active-user trend (last sign-in by hour) and Security section (lockouts, failure reasons, sessions, security events)
+- Ops log (¾ viewport height): Audit or Container (Loki), containers-with-errors pane, Copy / Clear
+- Container “errors focus” drops Loki querier cancel/EOF self-noise and GeoServer `Exceptions=SE_XML` request-parameter lines; Loki’s own service is omitted from the default stream (still selectable in Containers)
+- Coverage gaps when Prom/Loki are missing
 
-- Missing or invalid session: HTTP `401`.
-- Authenticated user without the active `developer` role: HTTP `403`.
-- Developer: HTTP `200` with `success`, `checked_at`, and per-service `id`, `label`, `status`, optional sanitized `detail`, and optional `latency_ms`.
+## Health and observability APIs
 
-The endpoint checks Postgres through the existing `app_users` PostgREST endpoint, the Supabase API gateway (`/health`, falling back to the REST root when that health path is not available), and GeoServer WMS `GetCapabilities`. FastAPI `/health` is included when `AUTH_API_URL` is set, or in local development when the service is available at `127.0.0.1:8001`. Checks have a four-second timeout and report dependencies independently, so an unavailable service does not prevent the remaining statuses from being returned. Unconfigured optional services report `unknown`; dependency response bodies, credentials, connection strings, and internal URLs are never included in the response.
+All routes require the normal dashboard bearer session and an active `developer` role:
 
-GeoServer checks use `GEOSERVER_URL` when configured, then `NEXT_PUBLIC_GEOSERVER_URL`, followed by the local or Docker service address. Supabase probes use the existing server-side `SUPABASE_URL` configuration.
+| Method | Path | Notes |
+|--------|------|--------|
+| GET | `/api/system/health` | `overall` + services (Postgres, Supabase gateway, GeoServer, Storage, FastAPI). Proxied to FastAPI when `AUTH_API_URL` is set |
+| GET | `/api/system/overview` | Inventory: users, survey category totals, pending deletions, locked logins, recent audit. Proxied to FastAPI when `AUTH_API_URL` is set |
+| GET | `/api/system/observability/overview?hours=` | Situation, KPIs, platform services, latency snapshot, `unavailable[]` (hours 1–48) |
+| GET | `/api/system/observability/metrics?hours=` | Chart series: audit/deletions per hour, survey categories, Prometheus rate series |
+| GET | `/api/system/observability/failures?hours=&source=audit\|container` | Paginated audit security events or Loki container lines |
 
-This phase intentionally does not add Prometheus, Grafana, Loki, worker metrics, or a public status page.
+Auth responses:
+
+- Missing or invalid session: HTTP `401`
+- Authenticated user without the active `developer` role: HTTP `403`
+
+Checks have a four-second timeout and report dependencies independently. Dependency response bodies, credentials, connection strings, and internal URLs are never included in JSON responses.
+
+## Optional Prometheus / Grafana / Loki overlay
+
+Grafana is **localhost ops tooling** — it is not embedded in the product UI. The dashboard BFF queries Prometheus and Loki server-side when env URLs are set.
+
+```powershell
+docker compose --env-file .env.docker -f docker-compose.yml -f docker-compose.observability.yml --profile local up -d
+```
+
+Host ports (bound to `127.0.0.1`):
+
+| Service | Port |
+|---------|------|
+| Prometheus | 9091 |
+| Grafana | 3301 |
+| Loki | 3102 |
+
+Env keys (see `.env.docker.example`):
+
+- `PROMETHEUS_URL` — inside compose: `http://prometheus:9090`
+- `LOKI_URL` — inside compose: `http://loki:3100`
+- `GRAFANA_ADMIN_PASSWORD` — Grafana login (default user `admin`)
+
+FastAPI exposes unauthenticated `GET /metrics` for Prometheus scrape on the private Docker network (`road_condition_http_request_duration_seconds`).
+
+When Prom/Loki are not running, observability endpoints still return HTTP `200` with `configured: false` / `unavailable[]` and the System page keeps working on in-app audit and inventory data.
+
+Smoke: `npm run check:system-health` (expects 403 for non-developer / training). Set `SYSTEM_CHECK_DEVELOPER=1` with a developer login to assert 200.
+
+## Out of scope
+
+- Embedding Grafana in the dashboard
+- Redis request-metrics middleware / Celery metrics
+- Public status page
+- Full NSDI Platform section (Activity, Reach, Security, Maintenance as separate nav)

@@ -22,6 +22,13 @@ export async function POST(req: Request) {
       );
     }
 
+    if (auth.stored.must_change_password) {
+      return NextResponse.json(
+        { success: false, error: "You must change your password before accessing survey data." },
+        { status: 403 }
+      );
+    }
+
     if (!collectorDbTokenConfigured()) {
       return NextResponse.json(
         { success: false, error: "Survey upload tokens are not configured" },

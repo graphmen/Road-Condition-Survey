@@ -13,8 +13,9 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from backend.routers import auth, deletions, roads, users
+from backend.routers import auth, deletions, roads, system, users
 from backend.services.auth_config import auth_secret, cors_origins
+from backend.services.metrics import PrometheusMiddleware, metrics_response
 
 # Fail closed early in production when AUTH_SECRET is missing.
 auth_secret()
@@ -33,21 +34,24 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(PrometheusMiddleware)
 
 app.include_router(auth.router)
 app.include_router(users.router)
 app.include_router(deletions.router)
+app.include_router(system.router)
 app.include_router(roads.router)
 
 
 @app.exception_handler(RequestValidationError)
 async def auth_validation_handler(request: Request, exc: RequestValidationError):
-    """Map FastAPI 422s on auth/users/deletions to the Next.js {success,error} contract."""
+    """Map FastAPI 422s on auth/users/deletions/system to the Next.js {success,error} contract."""
     path = request.url.path
     if not (
         path.startswith("/api/auth")
         or path.startswith("/api/users")
         or path.startswith("/api/deletions")
+        or path.startswith("/api/system")
     ):
         return JSONResponse(status_code=422, content={"detail": exc.errors()})
     path = path.rstrip("/")
@@ -81,3 +85,9 @@ def read_root():
 @app.get("/health")
 def health():
     return {"ok": True, "auth": True}
+
+
+@app.get("/metrics")
+def metrics():
+    """Prometheus scrape target — private network only; not JWT-gated."""
+    return metrics_response()

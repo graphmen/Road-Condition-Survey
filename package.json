@@ -14,7 +14,11 @@
     "check:auth": "node scripts/check-auth-api.mjs",
     "check:auth-proxy": "node scripts/check-auth-proxy.mjs",
     "check:auth-users": "node scripts/check-auth-users.mjs",
-    "check:auth-deletions": "node scripts/check-auth-deletions.mjs"
+    "check:auth-deletions": "node scripts/check-auth-deletions.mjs",
+    "check:system-health": "node scripts/check-system-health.mjs",
+    "check:cohort-provisioning": "node scripts/check-cohort-provisioning.mjs",
+    "check:must-change-password": "node scripts/check-must-change-password.mjs",
+    "provision:cohort": "node scripts/provision-cohort-users.mjs"
   },
   "dependencies": {
     "framer-motion": "^11.2.10",

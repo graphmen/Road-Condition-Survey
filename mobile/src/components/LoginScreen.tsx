@@ -2,7 +2,8 @@ import React, { useEffect, useState } from "react";
 import { Lock, Mail, Eye, EyeOff, ShieldCheck, AlertCircle, Key, Globe, Wifi } from "lucide-react";
 import { assetUrl } from "../lib/assets";
 import type { MobileUserProfile } from "../lib/auth";
-import { mobileAuthFetch, saveMobileAuth } from "../lib/auth";
+import { clearMobileAuth, mobileAuthFetch, saveMobileAuth } from "../lib/auth";
+import { ChangePasswordScreen } from "./ChangePasswordScreen";
 import { TRAINING_EMAIL, TRAINING_PASSWORD } from "../lib/trainingCredentials";
 import {
   DEFAULT_SERVER_URL,
@@ -25,6 +26,7 @@ export function LoginScreen({ serverUrl, onLoginSuccess, onServerUrlChange }: Lo
   const [loading, setLoading] = useState(false);
   const [testing, setTesting] = useState(false);
   const [error, setError] = useState("");
+  const [passwordChangeUser, setPasswordChangeUser] = useState<MobileUserProfile | null>(null);
   const [backendUrl, setBackendUrl] = useState(() => resolveStoredServerUrl() || serverUrl || DEFAULT_SERVER_URL);
 
   useEffect(() => {
@@ -100,13 +102,42 @@ export function LoginScreen({ serverUrl, onLoginSuccess, onServerUrlChange }: Lo
         setLoading(false);
         return;
       }
-      saveMobileAuth(data.user, data.token);
-      onLoginSuccess(data.user);
+      const user = {
+        ...data.user,
+        must_change_password: Boolean(data.must_change_password ?? data.user.must_change_password),
+      } as MobileUserProfile;
+      saveMobileAuth(user, data.token);
+      if (user.must_change_password) {
+        setPasswordChangeUser(user);
+        setLoading(false);
+        return;
+      }
+      onLoginSuccess(user);
     } catch {
       setError(`Cannot reach ${base}. Check Server URL below and your internet connection.`);
       setLoading(false);
     }
   };
+
+  if (passwordChangeUser) {
+    return (
+      <ChangePasswordScreen
+        serverUrl={backendUrl}
+        user={passwordChangeUser}
+        initialCurrentPassword={password}
+        onPasswordChanged={(user) => {
+          setPassword("");
+          onLoginSuccess(user);
+        }}
+        onSignOut={() => {
+          clearMobileAuth();
+          setPasswordChangeUser(null);
+          setPassword("");
+          setError("");
+        }}
+      />
+    );
+  }
 
   return (
     <div className="mobile-app-shell" style={{ minHeight: "100vh", display: "flex", flexDirection: "column" }}>
