@@ -7,6 +7,7 @@ apply: always
 Follow `.aiassistant/rules/project.md` and `.aiassistant/rules/api.md`.
 
 - `mobile/` is a separate app: Vite, Capacitor 8, React 19, TypeScript 6. The dashboard uses React 18 and Next.js 14. Do not share components or packages between them. Copy a small helper only when both sides need it, as with `trainingCredentials.ts`.
+- Progress: auth may hit the dashboard BFF or FastAPI Auth API (`AUTH_API_URL` / `VITE_AUTH_API_URL`); sync no longer uses `/api/roads`. See `.aiassistant/rules/auth.md`.
 - The server URL comes from `mobile/src/lib/serverConfig.ts`. `VITE_DEFAULT_SERVER_URL` is baked in at build time. On a phone, a saved `localhost`, `127.0.0.1` or `10.0.2.2` URL is replaced with the default URL. Auth uses `<server>/api/auth/*` (or `VITE_AUTH_API_URL`). Sync goes straight to Supabase (`db-token` → Storage + `submit_survey`). Do not post surveys to `/api/roads` from the collector.
 - Drafts are stored on the device (`mobile/src/lib/db.ts`, `SurveyDraft`). A sync failure must keep the draft. Upload one survey at a time and keep going when one fails.
 - Shrink the upload with `prepareSyncPayload.ts` and `slimRawData.ts`. Do not send full-size photos or the whole `raw_data` again.

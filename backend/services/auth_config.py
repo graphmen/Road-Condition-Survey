@@ -21,7 +21,23 @@ def supabase_url() -> str:
 
 
 def supabase_public_url() -> str:
-    return (env("SUPABASE_PUBLIC_URL") or env("SUPABASE_URL")).rstrip("/")
+    """Host-facing Supabase gateway for phones (never the internal docker DNS name)."""
+    explicit = env("SUPABASE_PUBLIC_URL")
+    api_port = env("SUPABASE_API_PORT")
+    # .env.docker often has http://localhost:8000 while the host maps another port.
+    if explicit and "supabase-api" not in explicit:
+        if api_port and (
+            explicit.rstrip("/").endswith("://localhost:8000")
+            or explicit.rstrip("/").endswith("://127.0.0.1:8000")
+        ):
+            return f"http://127.0.0.1:{api_port}"
+        return explicit.rstrip("/")
+    if api_port:
+        return f"http://127.0.0.1:{api_port}"
+    internal = env("SUPABASE_URL").rstrip("/")
+    if internal and "supabase-api" not in internal:
+        return internal
+    return "http://127.0.0.1:8000"
 
 
 def supabase_anon_key() -> str:

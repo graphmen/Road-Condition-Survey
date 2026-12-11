@@ -87,20 +87,41 @@ async def find_user_by_email_or_username(query: str) -> dict[str, Any] | None:
     q = query.strip().lower()
     if not q:
         return None
-    users = await list_users()
-    matches = []
-    for user in users:
-        email = (user.get("email") or "").lower()
-        username = (user.get("username") or "").lower()
-        local = email.split("@")[0] if email else ""
-        if email == q or username == q or local == q or user.get("id") == q:
-            matches.append(user)
-    return (
-        next((u for u in matches if (u.get("email") or "").lower() == q), None)
-        or next((u for u in matches if (u.get("username") or "").lower() == q), None)
-        or next((u for u in matches if u.get("id") == q), None)
-        or (matches[0] if matches else None)
+
+    # Prefer indexed lookups over listing every account (login hot path).
+    by_id = await find_user_by_id(q)
+    if by_id:
+        return by_id
+
+    # ilike (no wildcards) = case-insensitive equality — matches Next's lowercased compare.
+    email_rows = await app_db_read(
+        f"app_users?email=ilike.{quote(q, safe='')}&select={USER_COLUMNS}&limit=1"
     )
+    if email_rows:
+        return from_row(email_rows[0])
+
+    username_rows = await app_db_read(
+        f"app_users?username=ilike.{quote(q, safe='')}&select={USER_COLUMNS}&limit=1"
+    )
+    if username_rows:
+        return from_row(username_rows[0])
+
+    # Local-part match (username without domain), same priority as Next usersStore.
+    if "@" not in q:
+        pattern = quote(f"{q}@*", safe="*")
+        candidates = await app_db_read(
+            f"app_users?email=ilike.{pattern}&select={USER_COLUMNS}&limit=20"
+        )
+        matches = [from_row(row) for row in candidates]
+        local_hits = [
+            user
+            for user in matches
+            if (user.get("email") or "").lower().split("@")[0] == q
+        ]
+        if local_hits:
+            return local_hits[0]
+
+    return None
 
 
 async def update_user_by_id(user_id: str, patch: dict[str, Any]) -> dict[str, Any] | None:

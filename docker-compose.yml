@@ -153,8 +153,9 @@ services:
       SUPABASE_SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY}
       SUPABASE_ANON_KEY: ${ANON_KEY}
       AUTH_SECRET: ${AUTH_SECRET:-zim-roads-dev-secret-change-in-production}
-      # Host-facing data API (phones). Overrides .env.docker internal/localhost:8000.
-      SUPABASE_PUBLIC_URL: http://127.0.0.1:54321
+      # Local collectors must hit the host-mapped gateway, not the VPS URL in .env.docker.
+      # Do not set SUPABASE_API_PORT here — that would override env_file (54321 on this machine).
+      SUPABASE_PUBLIC_URL: http://127.0.0.1:${SUPABASE_API_PORT:-54321}
     ports:
       - "127.0.0.1:8001:8000"
     depends_on:

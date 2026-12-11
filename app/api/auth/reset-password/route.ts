@@ -6,6 +6,7 @@ import {
   forbidden,
 } from "@/lib/auth/requestAuth";
 import { hashPassword, generateTempPassword } from "@/lib/auth/password";
+import { proxyAuthIfConfigured } from "@/lib/auth/proxyToAuthApi";
 import {
   findUserById,
   stripSecrets,
@@ -16,6 +17,9 @@ import { appendAuditLog } from "@/lib/auth/auditLog";
 
 /** Master Admin / Super Admin resets another user's password. */
 export async function POST(request: Request) {
+  const proxied = await proxyAuthIfConfigured(request, "/api/auth/reset-password");
+  if (proxied) return proxied;
+
   let auth;
   try {
     auth = await authenticateRequest(request);

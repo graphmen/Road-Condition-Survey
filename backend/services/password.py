@@ -56,3 +56,12 @@ def verify_password(password: str, stored: str | None) -> bool:
 def unknown_user_hash() -> str:
     """Stable dummy hash so unknown logins still pay for scrypt."""
     return hash_password(os.urandom(16).hex())
+
+
+def generate_temp_password() -> str:
+    """Readable temporary password — mirrors lib/auth/password.ts."""
+    chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789!@#"
+    out = "Zim"
+    for _ in range(9):
+        out += chars[secrets.randbelow(len(chars))]
+    return out

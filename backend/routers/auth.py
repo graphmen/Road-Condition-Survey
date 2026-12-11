@@ -1,4 +1,4 @@
-"""Auth API — parity with Next.js /api/auth/login|me|db-token."""
+"""Auth API — parity with Next.js /api/auth/* (login, me, db-token, passwords)."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from backend.services.app_db import is_app_db_unavailable
+from backend.services.audit import append_audit_log
 from backend.services.auth_config import (
     SIGN_IN_UNAVAILABLE_ERROR,
     supabase_anon_key,
@@ -22,7 +23,13 @@ from backend.services.login_throttle import (
     login_attempt_key,
     record_login_failure,
 )
-from backend.services.password import unknown_user_hash, verify_password
+from backend.services.password import (
+    generate_temp_password,
+    hash_password,
+    unknown_user_hash,
+    verify_password,
+)
+from backend.services.roles import can_reset_user_password
 from backend.services.session import create_session_token, read_session_token
 from backend.services.users import (
     find_user_by_email_or_username,
@@ -52,6 +59,16 @@ class LoginBody(BaseModel):
     password: str | None = None
 
 
+class ChangePasswordBody(BaseModel):
+    current_password: str | None = None
+    new_password: str | None = None
+
+
+class ResetPasswordBody(BaseModel):
+    user_id: str | None = None
+    new_password: str | None = None
+
+
 def _json(status: int, payload: dict[str, Any]) -> JSONResponse:
     return JSONResponse(status_code=status, content=payload)
 
@@ -77,7 +94,6 @@ async def _authenticate(request: Request) -> dict[str, Any] | None:
     if revoked_raw:
         try:
             revoked_at = datetime.fromisoformat(str(revoked_raw).replace("Z", "+00:00"))
-            # Mirror Next: session.issuedAt < revokedAt → reject
             if session["issuedAt"] < revoked_at.timestamp() * 1000:
                 return None
         except ValueError:
@@ -153,7 +169,7 @@ async def login(body: LoginBody):
                 "must_change_password": bool(clean_user.get("must_change_password")),
             },
         )
-    except Exception as exc:  # noqa: BLE001 — mirror Next catch + 503 mapping
+    except Exception as exc:  # noqa: BLE001
         down = _auth_failure(exc)
         if down:
             return down
@@ -207,3 +223,110 @@ async def db_token(request: Request):
         if down:
             return down
         raise
+
+
+@router.post("/change-password")
+async def change_password(request: Request, body: ChangePasswordBody):
+    try:
+        auth = await _authenticate(request)
+        if not auth:
+            return _json(401, {"success": False, "error": "Authentication required"})
+
+        current_password = body.current_password
+        new_password = body.new_password
+        if not current_password or not new_password:
+            return _json(
+                400,
+                {"success": False, "error": "Current and new password are required."},
+            )
+        if len(str(new_password)) < 8:
+            return _json(
+                400,
+                {"success": False, "error": "New password must be at least 8 characters."},
+            )
+        if not verify_password(str(current_password), auth["stored"].get("password_hash")):
+            return _json(401, {"success": False, "error": "Current password is incorrect."})
+
+        await update_user_by_id(
+            auth["user"]["id"],
+            {
+                "password_hash": hash_password(str(new_password)),
+                "must_change_password": False,
+            },
+        )
+        return _json(200, {"success": True, "message": "Password updated successfully."})
+    except Exception as exc:  # noqa: BLE001
+        down = _auth_failure(exc)
+        if down:
+            return down
+        msg = str(exc) if isinstance(exc, Exception) else "Failed to change password"
+        return _json(500, {"success": False, "error": msg})
+
+
+@router.post("/reset-password")
+async def reset_password(request: Request, body: ResetPasswordBody):
+    try:
+        auth = await _authenticate(request)
+        if not auth:
+            return _json(401, {"success": False, "error": "Authentication required"})
+
+        caller = auth["user"]
+        if caller.get("role") not in {"master_admin", "ict_admin"}:
+            return _json(
+                403,
+                {"success": False, "error": "Only Master Admin or ICT team can reset passwords."},
+            )
+
+        user_id = body.user_id
+        if not user_id:
+            return _json(400, {"success": False, "error": "user_id is required"})
+
+        target = await find_user_by_id(str(user_id))
+        if not target:
+            return _json(404, {"success": False, "error": "User not found"})
+
+        if not can_reset_user_password(caller, target):
+            return _json(
+                403,
+                {"success": False, "error": "You cannot reset the password for this account."},
+            )
+
+        temp = str(body.new_password) if body.new_password else generate_temp_password()
+        if len(temp) < 8:
+            return _json(400, {"success": False, "error": "Password must be at least 8 characters."})
+
+        now = datetime.now(tz=timezone.utc).isoformat().replace("+00:00", "Z")
+        await update_user_by_id(
+            target["id"],
+            {
+                "password_hash": hash_password(temp),
+                "must_change_password": True,
+                "updated_at": now,
+                "sessions_revoked_at": now,
+            },
+        )
+        await append_audit_log(
+            {
+                "user_id": caller.get("id"),
+                "user_role": caller.get("role"),
+                "action": "USER_PASSWORD_RESET",
+                "target_id": target["id"],
+                "target_table": "users",
+            }
+        )
+        refreshed = await find_user_by_id(target["id"])
+        return _json(
+            200,
+            {
+                "success": True,
+                "message": "Password reset successfully.",
+                "user": strip_secrets(refreshed or target),
+                "temporary_password": temp,
+            },
+        )
+    except Exception as exc:  # noqa: BLE001
+        down = _auth_failure(exc)
+        if down:
+            return down
+        msg = str(exc) if isinstance(exc, Exception) else "Reset failed"
+        return _json(500, {"success": False, "error": msg})

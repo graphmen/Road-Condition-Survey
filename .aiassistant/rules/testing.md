@@ -13,6 +13,7 @@ Follow `.aiassistant/rules/project.md`.
 - Type-check the dashboard with `npx tsc --noEmit`. `npm run build` runs the same check that Vercel runs.
 - After a collector change, run `npm run lint --prefix mobile` and `npm run build:web --prefix mobile`. After a road-snap change, run `node scripts/check-road-snap.mjs`.
 - Before an APK release, run `npm run check:apk`. It checks the sync payload, survey row, road snap, collector client, direct writes, app users, and the collector HTTP API. It does not stop the database.
+- After an Auth API change, run `npm run check:auth` against the FastAPI service. After a proxy or `AUTH_API_URL` change, run `npm run check:auth-proxy` against the dashboard.
 - When you fix a bug in pure logic (snapping, segment limits, payload shaping), add a case to a small check script like `scripts/check-road-snap.mjs` if it fits.
 - Do not weaken or delete a check to make a change pass. Find out whether the code or the check is wrong.
 - Say what you could not run. Do not claim a container or a browser check that did not happen.

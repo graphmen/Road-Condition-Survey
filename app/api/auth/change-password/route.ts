@@ -1,9 +1,13 @@
 import { NextResponse } from "next/server";
 import { hashPassword, verifyPassword } from "@/lib/auth/password";
+import { proxyAuthIfConfigured } from "@/lib/auth/proxyToAuthApi";
 import { authenticateRequest, authFailure, unauthorized } from "@/lib/auth/requestAuth";
 import { updateUserById } from "@/lib/auth/usersStore";
 
 export async function POST(request: Request) {
+  const proxied = await proxyAuthIfConfigured(request, "/api/auth/change-password");
+  if (proxied) return proxied;
+
   let auth;
   try {
     auth = await authenticateRequest(request);
