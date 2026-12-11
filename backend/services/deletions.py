@@ -1,10 +1,27 @@
 """app_deletion_requests access — mirrors app/api/deletions/route.ts helpers."""
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import quote
 
-from backend.services.app_db import AppDbUnavailable, app_db, app_db_read
+from backend.services.app_db import app_db, app_db_read
+
+
+class DeletionWriteError(Exception):
+    """PostgREST write failed — map to 500, not sign-in unavailable."""
+
+    def __init__(self, message: str = "Failed to process request") -> None:
+        super().__init__(message)
+        self.name = "DeletionWriteError"
+
+
+class DeletionAlreadyReviewed(Exception):
+    """Concurrent review won the race (status is no longer pending)."""
+
+    def __init__(self) -> None:
+        super().__init__("Deletion request was already reviewed")
+        self.name = "DeletionAlreadyReviewed"
 
 
 def _text(value: Any) -> str | None:
@@ -33,7 +50,8 @@ def from_row(row: dict[str, Any]) -> dict[str, Any]:
         "reviewed_by_name": _text(row.get("reviewed_by_name")),
         "reviewed_at": _text(row.get("reviewed_at")),
         "review_notes": _text(row.get("review_notes")),
-        "created_at": _text(row.get("created_at")) or "",
+        "created_at": _text(row.get("created_at"))
+        or datetime.now(tz=timezone.utc).isoformat().replace("+00:00", "Z"),
     }
 
 
@@ -64,19 +82,27 @@ async def insert_deletion(request: dict[str, Any]) -> dict[str, Any]:
     )
     if response.status_code >= 400:
         print(f"Deletion request was not saved: {response.status_code}")
-        raise AppDbUnavailable()
+        raise DeletionWriteError()
     rows = response.json()
     return from_row(rows[0])
 
 
 async def update_deletion(
-    deletion_id: str, patch: dict[str, Any]
+    deletion_id: str,
+    patch: dict[str, Any],
+    *,
+    require_pending: bool = False,
 ) -> dict[str, Any] | None:
     body = {k: v for k, v in patch.items() if k != "id" and v is not None}
     if not body:
         return await find_deletion(deletion_id)
+
+    query = f"app_deletion_requests?id=eq.{quote(deletion_id, safe='')}"
+    if require_pending:
+        query += "&status=eq.pending"
+
     response = await app_db(
-        f"app_deletion_requests?id=eq.{quote(deletion_id, safe='')}",
+        query,
         method="PATCH",
         headers={
             "Content-Type": "application/json",
@@ -86,8 +112,13 @@ async def update_deletion(
     )
     if response.status_code >= 400:
         print(f"Deletion request was not updated: {response.status_code}")
-        raise AppDbUnavailable()
+        raise DeletionWriteError()
     rows = response.json()
-    if not rows:
-        return None
-    return from_row(rows[0])
+    if rows:
+        return from_row(rows[0])
+    if require_pending:
+        existing = await find_deletion(deletion_id)
+        if not existing:
+            return None
+        raise DeletionAlreadyReviewed()
+    return None

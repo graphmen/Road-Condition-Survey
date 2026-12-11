@@ -39,6 +39,7 @@ export function roleBadgeStyle(role: UserRole) {
   switch (role) {
     case "master_admin": return { bg: "rgba(220,38,38,0.1)", color: "#dc2626", border: "1px solid rgba(220,38,38,0.2)" };
     case "ict_admin": return { bg: "rgba(190,24,93,0.1)", color: "#be185d", border: "1px solid rgba(190,24,93,0.2)" };
+    case "developer": return { bg: "rgba(14,165,233,0.12)", color: "#0284c7", border: "1px solid rgba(14,165,233,0.25)" };
     case "national_coordinator": return { bg: "rgba(124,58,237,0.1)", color: "#7c3aed", border: "1px solid rgba(124,58,237,0.2)" };
     case "provincial_coordinator": return { bg: "rgba(37,99,235,0.1)", color: "#2563eb", border: "1px solid rgba(37,99,235,0.2)" };
     case "district_coordinator": return { bg: "rgba(217,119,6,0.1)", color: "#d97706", border: "1px solid rgba(217,119,6,0.2)" };
@@ -248,6 +249,12 @@ export default function UserProfileView({
 
   const saveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    const nationalRole =
+      draft.role === "master_admin" ||
+      draft.role === "ict_admin" ||
+      draft.role === "developer" ||
+      draft.role === "national_coordinator";
+    const districtRole = draft.role === "district_coordinator" || draft.role === "data_collector";
     const saved = await patchUser(
       "edit",
       {
@@ -255,8 +262,8 @@ export default function UserProfileView({
         email: draft.email,
         phone_number: draft.phone_number,
         role: draft.role,
-        province: draft.province || null,
-        district: draft.district || null,
+        province: nationalRole ? null : draft.province || null,
+        district: districtRole ? draft.district || null : null,
       },
       "Profile updated."
     );

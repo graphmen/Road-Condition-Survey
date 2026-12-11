@@ -15,16 +15,16 @@ Follow `.aiassistant/rules/project.md` and `.aiassistant/rules/security.md`.
 
 ## Rules
 
-- Login and accounts live in `app/api/auth/*` (`login`, `me`, `change-password`, `recover`, `reset-password`) and `app/api/users`. Deletion approvals live in `app/api/deletions/route.ts`.
+- Login and accounts live in `app/api/auth/*` and `app/api/users`; deletion approvals in `app/api/deletions` (proxied to FastAPI when `AUTH_API_URL` is set).
 - Sessions are HMAC-signed bearer tokens from `lib/auth/session.ts` / `backend/services/session.py`, valid for 7 days. Passwords are scrypt hashes (`scrypt:<salt>:<hash>`). Do not store or compare plaintext passwords.
 - `AUTH_SECRET` is required when `APP_ENV=production` or `NODE_ENV=production`. Do not ship with the built-in dev fallback.
 - `MASTER_RECOVERY_KEY` has no hardcoded default. Unset means recover returns 503.
 - A Next route that needs a signed-in user calls `authenticateRequest` from `lib/auth/requestAuth.ts` and returns `unauthorized()` or `forbidden()`. Take the caller's role and jurisdiction from the authenticated user, never from the query string or the request body.
-- Roles are the `UserRole` type in `components/helpers.ts`. FastAPI mirrors them in `backend/services/roles.py` — keep both aligned. `data_collector` cannot open the web dashboard.
-- Deletion requests go up one level through `getSupervisorRole`. Keep that chain when you change approvals.
+- Roles are the `UserRole` type in `components/helpers.ts`. FastAPI mirrors them in `backend/services/roles.py` — keep both aligned. `data_collector` cannot open the web dashboard. `developer` (System Developer) has nationwide survey/user/deletion visibility and is the only role gated for future system observability (`canAccessSystemObservability`). Only Master Admin / super admin may provision `developer`. It is not `is_super_admin` and cannot create Master Admin accounts.
+- Deletion requests go up one level through `getSupervisorRole` / `get_supervisor_role`. `GET /api/deletions` returns only the caller's own requests plus those in their review scope — never nationwide history for collectors.
 - Users, deletion requests, and the audit log live in Postgres (`app_users`, `app_deletion_requests`, `app_audit_logs`). When the database cannot be reached, sign-in returns 503. Do not fall back to a built-in password.
 - Login gives one message for an unknown name and a wrong password, and checks `is_active` only after the password is right. Five wrong passwords in 15 minutes lock that account (or that unknown name) for 15 minutes with a 429.
-- Auth API validation failures on `/api/auth/*` and `/api/users` must return HTTP 400 with `{ success: false, error: "..." }` (not FastAPI's default 422 `detail` shape).
+- Auth API validation failures on `/api/auth/*`, `/api/users`, and `/api/deletions` must return HTTP 400 with `{ success: false, error: "..." }` (not FastAPI's default 422 `detail` shape).
 - The training account comes from `lib/trainingCredentials.ts` and `mobile/src/lib/trainingCredentials.ts`. It is a shared, published training login. Do not add more shared or default passwords.
 - Smoke: `npm run check:auth`, `check:auth-proxy`, `check:auth-users`, `check:auth-deletions`.
 

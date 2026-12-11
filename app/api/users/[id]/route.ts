@@ -151,6 +151,9 @@ export async function PATCH(request: Request, { params }: RouteContext) {
       if (!canProvisionRole(caller, nextRole) || (nextRole === "master_admin" && !isSuperAdmin(caller))) {
         return forbidden(`Your role cannot assign '${ROLE_LABELS[nextRole]}'.`);
       }
+      if (nextRole === "developer" && !isSuperAdmin(caller) && caller.role !== "master_admin") {
+        return forbidden("Only Master Admin can assign System Developer.");
+      }
       patch.role = nextRole;
       revokeSessions = true;
     }

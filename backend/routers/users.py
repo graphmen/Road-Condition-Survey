@@ -143,6 +143,18 @@ async def create_user_route(request: Request, body: CreateUserBody):
                     "error": "Only Master Admin can register ICT team members.",
                 },
             )
+        if (
+            target_role == "developer"
+            and not is_super_admin(caller)
+            and caller.get("role") != "master_admin"
+        ):
+            return _json(
+                403,
+                {
+                    "success": False,
+                    "error": "Only Master Admin can register System Developer accounts.",
+                },
+            )
 
         email_norm = str(email).strip().lower()
         existing = await list_users()

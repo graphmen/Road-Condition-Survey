@@ -954,6 +954,7 @@ BEGIN
         CREATE TYPE user_role AS ENUM (
             'master_admin',
             'ict_admin',
+            'developer',
             'national_coordinator',
             'provincial_coordinator',
             'district_coordinator',

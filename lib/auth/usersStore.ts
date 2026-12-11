@@ -244,13 +244,14 @@ export function provisionableRoles(caller: UserProfile): UserRole[] {
     return [
       "master_admin",
       "ict_admin",
+      "developer",
       "national_coordinator",
       "provincial_coordinator",
       "district_coordinator",
       "data_collector",
     ];
   }
-  if (caller.role === "ict_admin") {
+  if (caller.role === "ict_admin" || caller.role === "developer") {
     return [
       "national_coordinator",
       "provincial_coordinator",

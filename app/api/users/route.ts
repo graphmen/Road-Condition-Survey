@@ -24,7 +24,12 @@ import { appendAuditLog } from "@/lib/auth/auditLog";
 
 function scopeUsersForCaller(allUsers: StoredUser[], caller: UserProfile): UserProfile[] {
   let scoped = allUsers.map(stripSecrets);
-  if (isSuperAdmin(caller) || caller.role === "master_admin" || caller.role === "ict_admin") {
+  if (
+    isSuperAdmin(caller) ||
+    caller.role === "master_admin" ||
+    caller.role === "ict_admin" ||
+    caller.role === "developer"
+  ) {
     return scoped;
   }
   if (caller.role === "provincial_coordinator" && caller.province) {
@@ -111,6 +116,10 @@ export async function POST(request: Request) {
 
     if (targetRole === "ict_admin" && !isSuperAdmin(auth.user) && auth.user.role !== "master_admin") {
       return forbidden("Only Master Admin can register ICT team members.");
+    }
+
+    if (targetRole === "developer" && !isSuperAdmin(auth.user) && auth.user.role !== "master_admin") {
+      return forbidden("Only Master Admin can register System Developer accounts.");
     }
 
     const allUsers = await listUsers();

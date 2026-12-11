@@ -65,6 +65,7 @@ export type Briefing = {
 const ROLE_LABEL: Record<string, string> = {
   master_admin: "Master Administrator",
   ict_admin: "ICT Administrator",
+  developer: "System Developer",
   national_coordinator: "National Coordinator",
   provincial_coordinator: "Provincial Coordinator",
   district_coordinator: "District Coordinator",

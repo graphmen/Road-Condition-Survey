@@ -31,7 +31,7 @@ export async function POST(request: Request) {
   if (!auth) return unauthorized();
 
   const caller = auth.user;
-  if (caller.role !== "master_admin" && caller.role !== "ict_admin") {
+  if (caller.role !== "master_admin" && caller.role !== "ict_admin" && caller.role !== "developer") {
     return forbidden("Only Master Admin or ICT team can reset passwords.");
   }
 

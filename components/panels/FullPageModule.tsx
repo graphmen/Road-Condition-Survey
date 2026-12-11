@@ -1,6 +1,6 @@
 "use client";
 import { useState, useEffect, useMemo, memo } from "react";
-import { LayoutDashboard, Route, BarChart2, ClipboardCheck, Download, ArrowUpDown, Search, X, ChevronDown, ChevronUp, Camera, FileText, BookOpen, Trash2, Compass, Users, ShieldAlert, ChevronLeft, ChevronRight, LayoutGrid, Table2, Settings } from "lucide-react";
+import { Activity, LayoutDashboard, Route, BarChart2, ClipboardCheck, Download, ArrowUpDown, Search, X, ChevronDown, ChevronUp, Camera, FileText, BookOpen, Trash2, Compass, Users, ShieldAlert, ChevronLeft, ChevronRight, LayoutGrid, Table2, Settings } from "lucide-react";
 import {
   getRecordStatus, getAssetType, getAssetName, formatStatusLabel, getStatusColor, normalizePhotos, mergePhotoLists, getSadcValue,
   AUTHORITY_OPTIONS, CONDITION_WITH_CONSTRUCTION_OPTIONS,
@@ -18,6 +18,7 @@ import ExportPage from "./ExportPage";
 import ReportsPage from "./ReportsPage";
 import DashboardPage from "./DashboardPage";
 import SettingsPage from "./SettingsPage";
+import SystemPage from "./SystemPage";
 import { useCategoryBrowse } from "@/hooks/useCategoryBrowse";
 import { authFetch } from "@/lib/authClient";
 import {
@@ -4073,6 +4074,7 @@ const MODULE_TITLES: Record<string, string> = {
   users: "User accounts",
   approvals: "Deletion approvals",
   settings: "Account & Administration",
+  system: "System health",
 };
 
 const MODULE_ICONS: Record<string, React.ReactNode> = {
@@ -4088,6 +4090,7 @@ const MODULE_ICONS: Record<string, React.ReactNode> = {
   users: <Users size={18} />,
   approvals: <ShieldAlert size={18} />,
   settings: <Settings size={18} />,
+  system: <Activity size={18} />,
 };
 
 interface FullPageModuleProps {
@@ -4174,6 +4177,7 @@ export default function FullPageModule({ module, records, onSelectRecord, onClos
             onToast={onToast}
           />
         )}
+        {module === "system" && <SystemPage />}
       </div>
     </div>
   );

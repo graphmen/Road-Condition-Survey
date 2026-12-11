@@ -13,13 +13,19 @@ from backend.services.app_db import is_app_db_unavailable
 from backend.services.audit import append_audit_log
 from backend.services.auth_config import SIGN_IN_UNAVAILABLE_ERROR
 from backend.services.deletions import (
+    DeletionAlreadyReviewed,
+    DeletionWriteError,
     find_deletion,
     insert_deletion,
     list_deletions,
     update_deletion,
 )
 from backend.services.request_auth import authenticate_request
-from backend.services.roles import can_review_deletion, get_supervisor_role
+from backend.services.roles import (
+    can_review_deletion,
+    can_view_deletion,
+    get_supervisor_role,
+)
 
 router = APIRouter(prefix="/api/deletions", tags=["deletions"])
 
@@ -35,6 +41,10 @@ def _auth_failure(error: object) -> JSONResponse | None:
 
 
 def _failed(error: object) -> JSONResponse:
+    if isinstance(error, DeletionAlreadyReviewed):
+        return _json(409, {"success": False, "error": "Deletion request was already reviewed"})
+    if isinstance(error, DeletionWriteError):
+        return _json(500, {"success": False, "error": "Failed to process request"})
     down = _auth_failure(error)
     if down:
         return down
@@ -64,7 +74,7 @@ async def get_deletions(request: Request):
         scoped = [
             row
             for row in await list_deletions()
-            if row.get("status") != "pending" or can_review_deletion(auth["user"], row)
+            if can_view_deletion(auth["user"], row)
         ]
         return _json(200, {"success": True, "count": len(scoped), "requests": scoped})
     except Exception as exc:  # noqa: BLE001
@@ -151,16 +161,23 @@ async def post_deletion(request: Request, body: DeletionBody):
                 )
 
             now = datetime.now(tz=timezone.utc).isoformat().replace("+00:00", "Z")
-            saved = await update_deletion(
-                target["id"],
-                {
-                    "status": decision,
-                    "reviewed_by": user["id"],
-                    "reviewed_by_name": user.get("full_name"),
-                    "reviewed_at": now,
-                    "review_notes": body.review_notes or "",
-                },
-            )
+            try:
+                saved = await update_deletion(
+                    target["id"],
+                    {
+                        "status": decision,
+                        "reviewed_by": user["id"],
+                        "reviewed_by_name": user.get("full_name"),
+                        "reviewed_at": now,
+                        "review_notes": body.review_notes or "",
+                    },
+                    require_pending=True,
+                )
+            except DeletionAlreadyReviewed:
+                return _json(
+                    409,
+                    {"success": False, "error": "Deletion request was already reviewed"},
+                )
             if not saved:
                 return _json(404, {"success": False, "error": "Deletion request not found"})
 

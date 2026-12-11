@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useMemo } from "react";
-import { UserProfile, UserRole, ROLE_LABELS, canAdministerUser, canDeleteUser, canProvisionRole, canResetUserPassword, isSuperAdmin } from "@/components/helpers";
+import { UserProfile, UserRole, ROLE_LABELS, canAdministerUser, canDeleteUser, canProvisionRole, canResetUserPassword, isNationalOpsRole, isSuperAdmin } from "@/components/helpers";
 import { authFetch } from "@/lib/authClient";
 import { useReferenceData } from "@/lib/referenceData";
 import { Users, UserPlus, Search } from "lucide-react";
@@ -54,6 +54,8 @@ export default function UserManagementPanel({ currentUser, onToast, records = []
       setTargetRole("provincial_coordinator");
     } else if (isSuperAdmin(currentUser) || currentUser.role === "master_admin") {
       setTargetRole("ict_admin");
+    } else if (currentUser.role === "developer" || currentUser.role === "ict_admin") {
+      setTargetRole("national_coordinator");
     }
   }, [currentUser]);
 
@@ -94,7 +96,13 @@ export default function UserManagementPanel({ currentUser, onToast, records = []
           email,
           phone_number: phone,
           role: targetRole,
-          province: targetRole === "master_admin" || targetRole === "ict_admin" || targetRole === "national_coordinator" ? null : province,
+          province:
+            targetRole === "master_admin" ||
+            targetRole === "ict_admin" ||
+            targetRole === "developer" ||
+            targetRole === "national_coordinator"
+              ? null
+              : province,
           district: targetRole === "district_coordinator" || targetRole === "data_collector" ? district : null,
         }),
       });
@@ -143,12 +151,14 @@ export default function UserManagementPanel({ currentUser, onToast, records = []
   };
 
   const roleOptions: UserRole[] = [];
-  if (isSuperAdmin(currentUser)) roleOptions.push("master_admin", "ict_admin");
-  else if (currentUser.role === "master_admin") roleOptions.push("ict_admin");
+  if (isSuperAdmin(currentUser)) roleOptions.push("master_admin", "ict_admin", "developer");
+  else if (currentUser.role === "master_admin") roleOptions.push("ict_admin", "developer");
   if (canProvisionRole(currentUser, "national_coordinator")) roleOptions.push("national_coordinator");
   if (canProvisionRole(currentUser, "provincial_coordinator")) roleOptions.push("provincial_coordinator");
   if (canProvisionRole(currentUser, "district_coordinator")) roleOptions.push("district_coordinator");
   if (canProvisionRole(currentUser, "data_collector")) roleOptions.push("data_collector");
+
+  const showPasswordActions = isNationalOpsRole(currentUser);
 
   const provinceOptions = useMemo(() => {
     const set = new Set<string>();
@@ -315,7 +325,7 @@ export default function UserManagementPanel({ currentUser, onToast, records = []
                   <th style={{ padding: "12px 16px" }}>Assigned Jurisdiction</th>
                   <th style={{ padding: "12px 16px" }}>Contact</th>
                   <th style={{ padding: "12px 16px" }}>Status</th>
-                  {(currentUser.role === "master_admin" || currentUser.role === "ict_admin") && (
+                  {showPasswordActions && (
                     <th style={{ padding: "12px 16px" }}>Actions</th>
                   )}
                 </tr>
@@ -360,7 +370,7 @@ export default function UserManagementPanel({ currentUser, onToast, records = []
                         </span>
                         {u.is_super_admin && <span style={{ marginLeft: 6, fontSize: 9, fontWeight: 800, color: "#dc2626" }}>SUPER</span>}
                       </td>
-                      {(currentUser.role === "master_admin" || currentUser.role === "ict_admin") && (
+                      {showPasswordActions && (
                         <td style={{ padding: "14px 16px" }}>
                           {canResetUserPassword(currentUser, u) && (
                             <button
@@ -447,7 +457,7 @@ export default function UserManagementPanel({ currentUser, onToast, records = []
               </div>
 
               {/* Province Selector / Lock */}
-              {targetRole !== "master_admin" && targetRole !== "ict_admin" && targetRole !== "national_coordinator" && (
+              {targetRole !== "master_admin" && targetRole !== "ict_admin" && targetRole !== "developer" && targetRole !== "national_coordinator" && (
                 <div>
                   <label style={{ fontSize: 10.5, fontWeight: 800, color: "var(--text-secondary)", display: "block", marginBottom: 4 }}>
                     Assigned Province {currentUser.role === "provincial_coordinator" || currentUser.role === "district_coordinator" ? "(Locked to Your Province)" : ""}

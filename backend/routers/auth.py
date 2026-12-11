@@ -253,7 +253,7 @@ async def reset_password(request: Request, body: ResetPasswordBody):
             return _json(401, {"success": False, "error": "Authentication required"})
 
         caller = auth["user"]
-        if caller.get("role") not in {"master_admin", "ict_admin"}:
+        if caller.get("role") not in {"master_admin", "ict_admin", "developer"}:
             return _json(
                 403,
                 {"success": False, "error": "Only Master Admin or ICT team can reset passwords."},

@@ -28,6 +28,7 @@ import {
   filterRecordsByRoleScope,
   canManageUsers,
   canReviewDeletions,
+  canAccessSystemObservability,
 } from "@/components/helpers";
 import { INITIAL_VISIBLE_LAYERS, ALL_OVERLAY_KEYS } from "@/lib/mapLayers";
 
@@ -44,12 +45,12 @@ const MapView = dynamic(() => import("@/components/MapView"), {
 });
 
 // Full-page overlay modules
-const FULLPAGE_MODULES: NavModule[] = ["dashboard", "highways", "analytics", "survey", "database", "gallery", "reports", "documents", "export", "users", "approvals", "settings"];
+const FULLPAGE_MODULES: NavModule[] = ["dashboard", "highways", "analytics", "survey", "database", "gallery", "reports", "documents", "export", "users", "approvals", "settings", "system"];
 const NAV_STORAGE_KEY = "roads_active_module";
 const ALL_NAV_MODULES: NavModule[] = [
   "dashboard", "assets", "highways", "analytics", "survey",
   "database", "gallery", "reports", "documents", "export",
-  "users", "approvals", "settings",
+  "users", "approvals", "settings", "system",
 ];
 
 function canonicalizeNavModule(m: NavModule): NavModule {
@@ -199,6 +200,7 @@ export default function Home() {
     let next: NavModule | null = stored;
     if (next === "users" && !canManageUsers(currentUser)) next = null;
     if (next === "approvals" && !canReviewDeletions(currentUser)) next = null;
+    if (next === "system" && !canAccessSystemObservability(currentUser)) next = null;
 
     if (next) {
       setActiveModule(next);
@@ -360,6 +362,10 @@ export default function Home() {
       setToast({ message: "You do not have permission to review deletions.", type: "error" });
       return;
     }
+    if (m === "system" && !canAccessSystemObservability(currentUser)) {
+      setToast({ message: "You do not have permission to view system health.", type: "error" });
+      return;
+    }
     setActiveModule(m);
     if (FULLPAGE_MODULES.includes(m)) {
       setFullPageModule(m);
@@ -502,6 +508,7 @@ export default function Home() {
         <LeftNav
           active={activeModule}
           onSelect={handleNavSelect}
+          currentUser={currentUser}
         />
 
         {/* Inner panel — map layers only, hidden during full-page overlays */}

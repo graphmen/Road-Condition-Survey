@@ -62,9 +62,7 @@ async def auth_validation_handler(request: Request, exc: RequestValidationError)
         error = "user_id is required"
     elif path.endswith("/recover"):
         error = "Email, recovery key, and new password are required."
-    elif path.startswith("/api/deletions"):
-        error = "Invalid action"
-    elif path.startswith("/api/users"):
+    elif path.startswith("/api/deletions") or path.startswith("/api/users"):
         error = "Invalid request body"
     else:
         error = "Invalid request body"

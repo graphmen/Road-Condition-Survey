@@ -7,6 +7,7 @@ export { isValidPhotoSrc, normalizePhotos };
 export type UserRole =
   | "master_admin"
   | "ict_admin"
+  | "developer"
   | "national_coordinator"
   | "provincial_coordinator"
   | "district_coordinator"
@@ -71,6 +72,7 @@ export interface AuditLog {
 export const ROLE_LABELS: Record<UserRole, string> = {
   master_admin: "Master Admin (National ICT)",
   ict_admin: "ICT Team Member",
+  developer: "System Developer",
   national_coordinator: "National Coordinator",
   provincial_coordinator: "Provincial Coordinator",
   district_coordinator: "District Coordinator",
@@ -79,6 +81,29 @@ export const ROLE_LABELS: Record<UserRole, string> = {
 
 export function isSuperAdmin(user: UserProfile | null | undefined): boolean {
   return !!user && user.role === "master_admin" && !!user.is_super_admin;
+}
+
+/** Platform / observability / system internals — developer role only. */
+export function canAccessSystemObservability(user: UserProfile | null | undefined): boolean {
+  return !!user?.is_active && user.role === "developer";
+}
+
+/** Master Admin, ICT, or System Developer — national ops UI (users actions, full settings). */
+export function isNationalOpsRole(user: UserProfile | null | undefined): boolean {
+  if (!user?.is_active) return false;
+  return user.role === "master_admin" || user.role === "ict_admin" || user.role === "developer";
+}
+
+/** Nationwide survey visibility (all provinces / districts). */
+export function hasNationalSurveyScope(user: UserProfile | null | undefined): boolean {
+  if (!user) return false;
+  if (user.is_training_account) return true;
+  return (
+    user.role === "master_admin" ||
+    user.role === "ict_admin" ||
+    user.role === "developer" ||
+    user.role === "national_coordinator"
+  );
 }
 
 /** Web dashboard access — coordinators and ICT; collectors see limited view. */
@@ -91,24 +116,26 @@ export function canAccessMobileApp(_role: UserRole): boolean {
   return true;
 }
 
-/** User management panel — master admin, ICT team, and coordinators in hierarchy. */
+/** User management panel — master admin, ICT team, developers, and coordinators in hierarchy. */
 export function canManageUsers(user: UserProfile | null | undefined): boolean {
   if (!user?.is_active) return false;
   return (
     user.role === "master_admin" ||
     user.role === "ict_admin" ||
+    user.role === "developer" ||
     user.role === "national_coordinator" ||
     user.role === "provincial_coordinator" ||
     user.role === "district_coordinator"
   );
 }
 
-/** Deletion approval queue — supervisors and ICT. */
+/** Deletion approval queue — supervisors, ICT, and developers. */
 export function canReviewDeletions(user: UserProfile | null | undefined): boolean {
   if (!user?.is_active) return false;
   return (
     user.role === "master_admin" ||
     user.role === "ict_admin" ||
+    user.role === "developer" ||
     user.role === "national_coordinator" ||
     user.role === "provincial_coordinator" ||
     user.role === "district_coordinator"
@@ -123,6 +150,7 @@ export function getSupervisorRole(role: UserRole): UserRole {
     case "provincial_coordinator": return "national_coordinator";
     case "national_coordinator": return "master_admin";
     case "ict_admin": return "master_admin";
+    case "developer": return "master_admin";
     case "master_admin": return "master_admin";
   }
 }
@@ -132,9 +160,11 @@ export function canProvisionRole(currentUser: UserProfile, targetRole: UserRole)
   if (!currentUser || !currentUser.is_active) return false;
   if (isSuperAdmin(currentUser)) return true;
   if (currentUser.role === "master_admin") {
+    // Master Admin may provision any role except Master Admin (super only).
     return targetRole !== "master_admin";
   }
-  if (currentUser.role === "ict_admin") {
+  // Developer and ICT: operational hierarchy only (not ict_admin / developer / master_admin).
+  if (currentUser.role === "ict_admin" || currentUser.role === "developer") {
     return (
       targetRole === "national_coordinator" ||
       targetRole === "provincial_coordinator" ||
@@ -161,20 +191,30 @@ export function canAdministerUser(caller: UserProfile | null | undefined, target
   if (!caller?.is_active || caller.id === target.id) return false;
   if (target.is_super_admin || target.is_training_account) return false;
   if (isSuperAdmin(caller)) return true;
+  // Developers can manage any operational account except Master Admin.
+  if (caller.role === "developer") return target.role !== "master_admin";
   if (!canProvisionRole(caller, target.role)) return false;
   if (caller.role === "provincial_coordinator") return sameArea(caller.province, target.province);
   if (caller.role === "district_coordinator") return sameArea(caller.district, target.district);
   return true;
 }
 
-/** Password resets stay with the Master Admin and ICT team. */
+/** Password resets stay with the Master Admin, ICT team, and developers. */
 export function canResetUserPassword(caller: UserProfile | null | undefined, target: UserProfile): boolean {
-  return !!caller && (caller.role === "master_admin" || caller.role === "ict_admin") && canAdministerUser(caller, target);
+  return (
+    !!caller &&
+    (caller.role === "master_admin" || caller.role === "ict_admin" || caller.role === "developer") &&
+    canAdministerUser(caller, target)
+  );
 }
 
-/** Permanent removal stays with the Master Admin and ICT team; coordinators block instead. */
+/** Permanent removal stays with the Master Admin, ICT team, and developers; coordinators block instead. */
 export function canDeleteUser(caller: UserProfile | null | undefined, target: UserProfile): boolean {
-  return !!caller && (caller.role === "master_admin" || caller.role === "ict_admin") && canAdministerUser(caller, target);
+  return (
+    !!caller &&
+    (caller.role === "master_admin" || caller.role === "ict_admin" || caller.role === "developer") &&
+    canAdministerUser(caller, target)
+  );
 }
 
 /** Filter telemetry records according to logged-in user role & jurisdiction scope */
@@ -189,12 +229,8 @@ export function filterRecordsByRoleScope(records: any[], user: UserProfile): any
     return activeRecords;
   }
 
-  // 2. Master Admin, ICT team & National Coordinator see everything nationwide
-  if (
-    user.role === "master_admin" ||
-    user.role === "ict_admin" ||
-    user.role === "national_coordinator"
-  ) {
+  // 2. Master Admin, ICT, developers & National Coordinator see everything nationwide
+  if (hasNationalSurveyScope(user)) {
     return activeRecords;
   }
 

@@ -20,6 +20,7 @@ import {
   ROLE_LABELS,
   canManageUsers,
   canReviewDeletions,
+  hasNationalSurveyScope,
   type UserProfile,
 } from "@/components/helpers";
 import { authFetch } from "@/lib/authClient";
@@ -60,6 +61,8 @@ export function writeSettingsSectionToUrl(section: SettingsSection | null) {
 }
 
 function canSeeSection(user: UserProfile, section: SettingsSection): boolean {
+  // System Developer sees every Settings section (Account, Security, Users, Approvals, Collector).
+  if (user.role === "developer") return true;
   if (section === "users") return canManageUsers(user);
   if (section === "approvals") return canReviewDeletions(user);
   return true;
@@ -69,8 +72,10 @@ function scopeLine(user: UserProfile): string {
   if (user.is_training_account) {
     return "Training login — this session can see all live survey records on the server.";
   }
-  if (user.role === "master_admin" || user.role === "ict_admin" || user.role === "national_coordinator") {
-    return "National scope — all provinces.";
+  if (hasNationalSurveyScope(user)) {
+    return user.role === "developer"
+      ? "National scope — all provinces, users, approvals, and system internals."
+      : "National scope — all provinces.";
   }
   if (user.role === "provincial_coordinator") {
     return user.province ? `Provincial scope — ${user.province}.` : "Provincial scope — province is not set on this account.";
@@ -86,7 +91,7 @@ function scopeLine(user: UserProfile): string {
 
 function scopeValue(user: UserProfile): string {
   if (user.is_training_account) return "All records";
-  if (user.role === "master_admin" || user.role === "ict_admin" || user.role === "national_coordinator") return "National";
+  if (hasNationalSurveyScope(user)) return "National";
   if (user.role === "provincial_coordinator") return user.province?.trim() || "Not set";
   if (user.role === "district_coordinator" || user.role === "data_collector") return user.district?.trim() || "Not set";
   return "By role";

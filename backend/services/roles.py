@@ -6,6 +6,7 @@ from typing import Any
 ROLE_LABELS = {
     "master_admin": "Master Admin (National ICT)",
     "ict_admin": "ICT Team Member",
+    "developer": "System Developer",
     "national_coordinator": "National Coordinator",
     "provincial_coordinator": "Provincial Coordinator",
     "district_coordinator": "District Coordinator",
@@ -17,6 +18,23 @@ def is_super_admin(user: dict[str, Any] | None) -> bool:
     return bool(user and user.get("role") == "master_admin" and user.get("is_super_admin"))
 
 
+def can_access_system_observability(user: dict[str, Any] | None) -> bool:
+    return bool(user and user.get("is_active") and user.get("role") == "developer")
+
+
+def has_national_survey_scope(user: dict[str, Any] | None) -> bool:
+    if not user:
+        return False
+    if user.get("is_training_account"):
+        return True
+    return user.get("role") in {
+        "master_admin",
+        "ict_admin",
+        "developer",
+        "national_coordinator",
+    }
+
+
 def can_provision_role(caller: dict[str, Any], target_role: str) -> bool:
     if not caller or not caller.get("is_active"):
         return False
@@ -25,7 +43,7 @@ def can_provision_role(caller: dict[str, Any], target_role: str) -> bool:
     role = caller.get("role")
     if role == "master_admin":
         return target_role != "master_admin"
-    if role == "ict_admin":
+    if role in {"ict_admin", "developer"}:
         return target_role in {
             "national_coordinator",
             "provincial_coordinator",
@@ -52,6 +70,8 @@ def can_administer_user(caller: dict[str, Any] | None, target: dict[str, Any]) -
         return False
     if is_super_admin(caller):
         return True
+    if caller.get("role") == "developer":
+        return target.get("role") != "master_admin"
     if not can_provision_role(caller, str(target.get("role") or "")):
         return False
     if caller.get("role") == "provincial_coordinator":
@@ -64,7 +84,7 @@ def can_administer_user(caller: dict[str, Any] | None, target: dict[str, Any]) -
 def can_reset_user_password(caller: dict[str, Any] | None, target: dict[str, Any]) -> bool:
     return bool(
         caller
-        and caller.get("role") in {"master_admin", "ict_admin"}
+        and caller.get("role") in {"master_admin", "ict_admin", "developer"}
         and can_administer_user(caller, target)
     )
 
@@ -72,7 +92,7 @@ def can_reset_user_password(caller: dict[str, Any] | None, target: dict[str, Any
 def can_delete_user(caller: dict[str, Any] | None, target: dict[str, Any]) -> bool:
     return bool(
         caller
-        and caller.get("role") in {"master_admin", "ict_admin"}
+        and caller.get("role") in {"master_admin", "ict_admin", "developer"}
         and can_administer_user(caller, target)
     )
 
@@ -85,6 +105,7 @@ def get_supervisor_role(role: str | None) -> str:
         "provincial_coordinator": "national_coordinator",
         "national_coordinator": "master_admin",
         "ict_admin": "master_admin",
+        "developer": "master_admin",
         "master_admin": "master_admin",
     }
     return mapping.get(str(role or ""), "master_admin")
@@ -94,14 +115,14 @@ def _same_area_or_open(caller_area: str | None, request_area: str | None) -> boo
     """Match deletions.route.ts sameArea: missing either side counts as in-scope."""
     if not caller_area or not request_area:
         return True
-    return caller_area.strip().lower() == request_area.strip().lower()
+    return str(caller_area).lower() == str(request_area).lower()
 
 
 def can_review_deletion(user: dict[str, Any], request: dict[str, Any]) -> bool:
-    """Whether a pending deletion falls under the caller's approval scope."""
+    """Whether a deletion falls under the caller's approval scope (pending or history)."""
     role = user.get("role")
     assigned = request.get("assigned_approver_role")
-    if role == "master_admin":
+    if role in {"master_admin", "ict_admin", "developer"}:
         return True
     if role == "national_coordinator":
         return assigned == "national_coordinator"
@@ -116,17 +137,25 @@ def can_review_deletion(user: dict[str, Any], request: dict[str, Any]) -> bool:
     return False
 
 
+def can_view_deletion(user: dict[str, Any], request: dict[str, Any]) -> bool:
+    """List visibility: own requests, or anything in the caller's review scope."""
+    if user.get("id") and request.get("requested_by") == user.get("id"):
+        return True
+    return can_review_deletion(user, request)
+
+
 def provisionable_roles(caller: dict[str, Any]) -> list[str]:
     if is_super_admin(caller) or caller.get("role") == "master_admin":
         return [
             "master_admin",
             "ict_admin",
+            "developer",
             "national_coordinator",
             "provincial_coordinator",
             "district_coordinator",
             "data_collector",
         ]
-    if caller.get("role") == "ict_admin":
+    if caller.get("role") in {"ict_admin", "developer"}:
         return [
             "national_coordinator",
             "provincial_coordinator",
@@ -148,7 +177,7 @@ def scope_users_for_caller(
     from backend.services.users import strip_secrets
 
     scoped = [strip_secrets(u) for u in all_users]
-    if is_super_admin(caller) or caller.get("role") in {"master_admin", "ict_admin"}:
+    if is_super_admin(caller) or caller.get("role") in {"master_admin", "ict_admin", "developer"}:
         return scoped
     if caller.get("role") == "provincial_coordinator" and caller.get("province"):
         province = str(caller["province"]).lower()
