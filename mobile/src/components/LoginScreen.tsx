@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Lock, Mail, Eye, EyeOff, ShieldCheck, AlertCircle, Key, Globe, Wifi } from "lucide-react";
 import { assetUrl } from "../lib/assets";
 import type { MobileUserProfile } from "../lib/auth";
@@ -28,6 +28,9 @@ export function LoginScreen({ serverUrl, onLoginSuccess, onServerUrlChange }: Lo
   const [error, setError] = useState("");
   const [passwordChangeUser, setPasswordChangeUser] = useState<MobileUserProfile | null>(null);
   const [backendUrl, setBackendUrl] = useState(() => resolveStoredServerUrl() || serverUrl || DEFAULT_SERVER_URL);
+  const [showServerUrl, setShowServerUrl] = useState(false);
+  const [devHint, setDevHint] = useState("");
+  const devClickCountRef = useRef(0);
 
   useEffect(() => {
     const resolved = ensureNativeServerUrl();
@@ -43,6 +46,15 @@ export function LoginScreen({ serverUrl, onLoginSuccess, onServerUrlChange }: Lo
     setBackendUrl(normalized);
     localStorage.setItem("roads_server_url", normalized);
     onServerUrlChange?.(normalized);
+  };
+
+  const handleDevUnlock = () => {
+    devClickCountRef.current += 1;
+    if (devClickCountRef.current >= 5) {
+      setShowServerUrl(true);
+      setDevHint("Developer mode: Server URL unlocked.");
+      devClickCountRef.current = 0;
+    }
   };
 
   const handleTestConnection = async () => {
@@ -65,7 +77,11 @@ export function LoginScreen({ serverUrl, onLoginSuccess, onServerUrlChange }: Lo
         }
       }
     } catch {
-      setError(`Cannot reach ${normalizeServerUrl(backendUrl)}. Check Wi‑Fi/mobile data and the Server URL below.`);
+      setError(
+        showServerUrl
+          ? `Cannot reach ${normalizeServerUrl(backendUrl)}. Check Wi‑Fi/mobile data and the Server URL.`
+          : "Cannot reach the survey server. Check Wi‑Fi or mobile data."
+      );
     } finally {
       setTesting(false);
     }
@@ -93,7 +109,11 @@ export function LoginScreen({ serverUrl, onLoginSuccess, onServerUrlChange }: Lo
       });
       const data = await res.json().catch(() => null);
       if (!data) {
-        setError(`Server error (HTTP ${res.status}). Try again later or check the Server URL.`);
+        setError(
+          showServerUrl
+            ? `Server error (HTTP ${res.status}). Try again later or check the Server URL.`
+            : `Server error (HTTP ${res.status}). Try again later.`
+        );
         setLoading(false);
         return;
       }
@@ -114,7 +134,11 @@ export function LoginScreen({ serverUrl, onLoginSuccess, onServerUrlChange }: Lo
       }
       onLoginSuccess(user);
     } catch {
-      setError(`Cannot reach ${base}. Check Server URL below and your internet connection.`);
+      setError(
+        showServerUrl
+          ? `Cannot reach ${base}. Check Server URL and your internet connection.`
+          : "Cannot reach the survey server. Check Wi‑Fi or mobile data and try again."
+      );
       setLoading(false);
     }
   };
@@ -142,7 +166,7 @@ export function LoginScreen({ serverUrl, onLoginSuccess, onServerUrlChange }: Lo
   return (
     <div className="mobile-app-shell" style={{ minHeight: "100vh", display: "flex", flexDirection: "column" }}>
       <header className="mobile-header">
-        <div className="mobile-logo-group">
+        <div className="mobile-logo-group" onClick={handleDevUnlock} role="presentation">
           <img src={assetUrl("coat_of_arms.png")} alt="Coat of Arms" className="mobile-coat" />
           <div className="mobile-header-title-container">
             <h1 className="mobile-header-title">MOTID COLLECT</h1>
@@ -161,38 +185,53 @@ export function LoginScreen({ serverUrl, onLoginSuccess, onServerUrlChange }: Lo
             </p>
           </div>
 
-          {error && (
-            <div style={{ background: "rgba(220,38,38,0.1)", border: "1px solid rgba(220,38,38,0.3)", color: "var(--accent-rose)", borderRadius: 8, padding: 10, fontSize: 11, marginBottom: 12, display: "flex", gap: 8, alignItems: "center" }}>
-              <AlertCircle size={16} /> {error}
+          {(error || devHint) && (
+            <div
+              style={{
+                background: error ? "rgba(220,38,38,0.1)" : "rgba(5,150,105,0.1)",
+                border: `1px solid ${error ? "rgba(220,38,38,0.3)" : "rgba(5,150,105,0.3)"}`,
+                color: error ? "var(--accent-rose)" : "var(--accent-emerald)",
+                borderRadius: 8,
+                padding: 10,
+                fontSize: 11,
+                marginBottom: 12,
+                display: "flex",
+                gap: 8,
+                alignItems: "center",
+              }}
+            >
+              <AlertCircle size={16} /> {error || devHint}
             </div>
           )}
 
           <form onSubmit={handleLogin} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            <div className="mobile-form-group">
-              <label className="mobile-label">Server URL</label>
-              <div style={{ position: "relative" }}>
-                <Globe size={14} style={{ position: "absolute", left: 10, top: 11, color: "var(--text-muted)" }} />
-                <input
-                  type="url"
-                  className="mobile-input"
-                  style={{ paddingLeft: 34 }}
-                  placeholder={DEFAULT_SERVER_URL}
-                  value={backendUrl}
-                  onChange={(e) => setBackendUrl(e.target.value)}
-                  required
-                />
+            {showServerUrl && (
+              <div className="mobile-form-group">
+                <label className="mobile-label">Server URL</label>
+                <div style={{ position: "relative" }}>
+                  <Globe size={14} style={{ position: "absolute", left: 10, top: 11, color: "var(--text-muted)" }} />
+                  <input
+                    type="url"
+                    className="mobile-input"
+                    style={{ paddingLeft: 34 }}
+                    placeholder={DEFAULT_SERVER_URL}
+                    value={backendUrl}
+                    onChange={(e) => setBackendUrl(e.target.value)}
+                    required
+                  />
+                </div>
+                <button
+                  type="button"
+                  className="mobile-btn secondary"
+                  style={{ marginTop: 8, fontSize: 11 }}
+                  onClick={handleTestConnection}
+                  disabled={testing || !backendUrl.trim()}
+                >
+                  <Wifi size={14} />
+                  <span>{testing ? "Testing..." : "Test connection"}</span>
+                </button>
               </div>
-              <button
-                type="button"
-                className="mobile-btn secondary"
-                style={{ marginTop: 8, fontSize: 11 }}
-                onClick={handleTestConnection}
-                disabled={testing || !backendUrl.trim()}
-              >
-                <Wifi size={14} />
-                <span>{testing ? "Testing..." : "Test connection"}</span>
-              </button>
-            </div>
+            )}
             <div className="mobile-form-group">
               <label className="mobile-label">Email / Username</label>
               <div style={{ position: "relative" }}>
