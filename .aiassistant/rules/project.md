@@ -11,9 +11,9 @@ These rules are the source of truth for AI-assisted changes in this repository. 
 The MOTID road condition system. Field collectors sync surveys. The dashboard lists, charts, and maps them.
 
 - Next.js 14 App Router dashboard at the repo root. Dev server: `npm run dev` on port **3101**.
-- `app/api/roads/route.ts` is the survey API. Phones and the dashboard sync only through `/api/roads`.
-- `mobile/` is the Vite + Capacitor collector. Its dev server proxies `/api` to `127.0.0.1:3101`.
-- `backend/` is the FastAPI service and `supabase_schema.sql`. It is not the live dashboard path.
+- `app/api/roads/route.ts` is the dashboard survey API. Collectors sync through Auth `db-token` then Supabase Storage + `submit_survey`, not `/api/roads`.
+- `mobile/` is the Vite + Capacitor collector. Its dev server proxies `/api` to `127.0.0.1:3101` (auth may proxy to FastAPI via `AUTH_API_URL`).
+- `backend/` is the FastAPI Auth/API service and `supabase_schema.sql`.
 - Docker runs Postgres/PostGIS, PostgREST, the nginx API, Studio, and GeoServer. See `.aiassistant/rules/data-plane.md`.
 - The map draws from GeoServer WMS. See `.aiassistant/rules/map-geoserver.md`.
 - `data/roads-cache.json` is the offline list cache. It is not served publicly. See `.aiassistant/rules/offline-cache.md`.

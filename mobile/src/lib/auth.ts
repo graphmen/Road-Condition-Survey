@@ -1,4 +1,5 @@
 import { clearDbToken } from "./dbToken.ts";
+import { resolveAuthApiBase } from "./serverConfig.ts";
 
 export type MobileUserRole =
   | "master_admin"
@@ -69,7 +70,7 @@ export async function validateMobileSession(apiBase: string): Promise<MobileUser
   const token = getMobileAuthToken();
   if (!token) return null;
   try {
-    const res = await mobileAuthFetch(apiBase, "/api/auth/me");
+    const res = await mobileAuthFetch(resolveAuthApiBase(apiBase), "/api/auth/me");
     if (res.status === 401 || res.status === 403) {
       clearMobileAuth();
       return null;

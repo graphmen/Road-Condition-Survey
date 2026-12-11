@@ -1,5 +1,6 @@
 import { describeSyncResponse, fetchWithTimeout, syncTimeoutMs } from "./prepareSyncPayload.ts";
 import { SessionEndedError } from "./photoUpload.ts";
+import { resolveAuthApiBase } from "./serverConfig.ts";
 
 export type DbToken = {
   token: string;
@@ -46,7 +47,7 @@ export async function getDbToken(
 ): Promise<DbToken | null> {
   if (!options?.forceRefresh && cached && fresh(cached.expiresAt)) return cached;
 
-  const base = apiBase.replace(/\/$/, "");
+  const base = resolveAuthApiBase(apiBase);
   const res = await fetchWithTimeout(
     `${base}/api/auth/db-token`,
     {

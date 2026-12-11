@@ -2,8 +2,8 @@ import React, { useState, useEffect, useMemo } from "react";
 import { db } from "./lib/db";
 import type { SurveyDraft } from "./lib/db";
 import { accuracyFromGps, lineAccuracy } from "./lib/gpsAccuracy";
-import { collectSyncPhotos, describeSyncError, describeSyncResponse, fetchWithTimeout, prepareSyncPayload, syncTimeoutMs } from "./lib/prepareSyncPayload";
-import { SessionEndedError, uploadDraftPhotos } from "./lib/photoUpload";
+import { describeSyncError } from "./lib/prepareSyncPayload";
+import { SessionEndedError } from "./lib/photoUpload";
 import { sendSurveyDirect } from "./lib/directSync";
 import { getDbToken } from "./lib/dbToken";
 import { assetUrl } from "./lib/assets";
@@ -2959,7 +2959,6 @@ export default function App() {
         if (!apiBase) {
           throw new Error("Dashboard server URL is not configured");
         }
-        const draftRecord = draft as unknown as Record<string, unknown>;
         let uploadedPhotos: Record<string, string> = { ...(draft.uploaded_photos || {}) };
         const onUploaded = async (fingerprint: string, path: string) => {
           uploadedPhotos = { ...uploadedPhotos, [fingerprint]: path };
@@ -2972,7 +2971,7 @@ export default function App() {
             currentName: `${draftName} — photo ${done} of ${total}`,
           });
         };
-        const direct = await sendSurveyDirect({
+        await sendSurveyDirect({
           draft,
           db,
           apiBase,
@@ -2981,37 +2980,6 @@ export default function App() {
           onUploaded,
           onProgress,
         });
-        if (direct === "fallback") {
-          const photos = collectSyncPhotos(draftRecord);
-          const paths = await uploadDraftPhotos({
-            apiBase,
-            token: getMobileAuthToken() || "",
-            surveyId: draft.id,
-            photos,
-            uploaded: uploadedPhotos,
-            onUploaded,
-            onProgress,
-          });
-          const syncPayload = paths ? prepareSyncPayload(draftRecord, paths) : prepareSyncPayload(draftRecord);
-          const body = JSON.stringify({ record: syncPayload });
-          const apiRes = await fetchWithTimeout(
-            `${apiBase}/api/roads`,
-            {
-              method: "POST",
-              headers: { "Content-Type": "application/json", Authorization: `Bearer ${getMobileAuthToken() || ""}` },
-              body,
-            },
-            syncTimeoutMs(body.length)
-          );
-          if (apiRes.status === 401) {
-            // Expired, signed out by an admin, or blocked: keep the drafts and stop syncing
-            sessionEnded = true;
-            break;
-          }
-          if (!apiRes.ok) {
-            throw new Error(await describeSyncResponse(apiRes));
-          }
-        }
 
         if (!(await db.deleteDraft(draft.id))) {
           // Saved on the server; a later retry upserts the same survey_id, so no duplicate.

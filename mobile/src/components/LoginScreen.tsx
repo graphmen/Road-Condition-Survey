@@ -8,6 +8,7 @@ import {
   DEFAULT_SERVER_URL,
   ensureNativeServerUrl,
   normalizeServerUrl,
+  resolveAuthApiBase,
   resolveStoredServerUrl,
 } from "../lib/serverConfig";
 
@@ -79,7 +80,8 @@ export function LoginScreen({ serverUrl, onLoginSuccess, onServerUrlChange }: Lo
     persistServerUrl(base);
     setLoading(true);
     try {
-      const res = await fetch(`${base}/api/auth/login`, {
+      const authBase = resolveAuthApiBase(base);
+      const res = await fetch(`${authBase}/api/auth/login`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

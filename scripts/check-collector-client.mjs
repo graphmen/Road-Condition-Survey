@@ -116,20 +116,36 @@ function draft(extra = {}) {
   };
 }
 
+async function expectError(run, needle, label) {
+  let failed = null;
+  try {
+    await run();
+  } catch (error) {
+    failed = error;
+  }
+  assert(failed instanceof Error, `${label} throws`);
+  assert(String(failed.message).includes(needle), `${label}: ${failed && failed.message}`);
+}
+
 async function direct() {
   nav.userAgent = "Mozilla/5.0 (Linux; Android 14; Pixel) AppleWebKit/537.36";
   const photoData = "data:image/jpeg;base64,QQ==";
   nav.userAgent = "Mozilla/5.0 (Linux; Android 7.0; old) AppleWebKit/537.36";
   assert(photo.fileUploadWorks() === false, "fileUploadWorks is false on Android 7");
   installFetch(() => jsonResponse(200, dbTokenBody));
-  const oldAndroid = await sendSurveyDirect({
-    draft: draft({ photo: photoData }),
-    db: { updateDraft: async () => {} },
-    apiBase: "http://127.0.0.1:3101",
-    sessionToken: "session-token",
-    uploaded: {},
-  });
-  assert(oldAndroid === "fallback" && calls.length === 1, "Android below 8 falls back");
+  await expectError(
+    () =>
+      sendSurveyDirect({
+        draft: draft({ photo: photoData }),
+        db: { updateDraft: async () => {} },
+        apiBase: "http://127.0.0.1:3101",
+        sessionToken: "session-token",
+        uploaded: {},
+      }),
+    "cannot upload survey photos",
+    "Android below 8"
+  );
+  assert(calls.length === 1, "Android below 8 only asked for a db-token");
 
   nav.userAgent = "Mozilla/5.0 (Linux; Android 14; Pixel) AppleWebKit/537.36";
   assert(photo.fileUploadWorks() === true, "fileUploadWorks is true on Android 14");
@@ -137,26 +153,34 @@ async function direct() {
   for (const status of [404, 503]) {
     dbToken.clearDbToken();
     installFetch(() => jsonResponse(status, { error: "down" }));
-    const result = await sendSurveyDirect({
-      draft: draft(),
-      db: { updateDraft: async () => {} },
-      apiBase: "http://127.0.0.1:3101",
-      sessionToken: "session-token",
-      uploaded: {},
-    });
-    assert(result === "fallback", `db-token ${status} falls back`);
+    await expectError(
+      () =>
+        sendSurveyDirect({
+          draft: draft(),
+          db: { updateDraft: async () => {} },
+          apiBase: "http://127.0.0.1:3101",
+          sessionToken: "session-token",
+          uploaded: {},
+        }),
+      "not available",
+      `db-token ${status}`
+    );
   }
 
   dbToken.clearDbToken();
   installFetch(() => new Response("<html>", { status: 200, headers: { "content-type": "text/html" } }));
-  const html = await sendSurveyDirect({
-    draft: draft(),
-    db: { updateDraft: async () => {} },
-    apiBase: "http://127.0.0.1:3101",
-    sessionToken: "session-token",
-    uploaded: {},
-  });
-  assert(html === "fallback", "non-JSON db-token falls back");
+  await expectError(
+    () =>
+      sendSurveyDirect({
+        draft: draft(),
+        db: { updateDraft: async () => {} },
+        apiBase: "http://127.0.0.1:3101",
+        sessionToken: "session-token",
+        uploaded: {},
+      }),
+    "not available",
+    "non-JSON db-token"
+  );
 
   async function rejectedOnce(status, body, type = "application/json") {
     dbToken.clearDbToken();
@@ -190,14 +214,18 @@ async function direct() {
     if (url.endsWith("/api/auth/db-token")) return jsonResponse(200, dbTokenBody);
     return new Response("nope", { status: 404, headers: { "content-type": "text/plain" } });
   });
-  const missing = await sendSurveyDirect({
-    draft: draft(),
-    db: { updateDraft: async () => {} },
-    apiBase: "http://127.0.0.1:3101",
-    sessionToken: "session-token",
-    uploaded: {},
-  });
-  assert(missing === "fallback", "non-JSON Supabase answer falls back");
+  await expectError(
+    () =>
+      sendSurveyDirect({
+        draft: draft(),
+        db: { updateDraft: async () => {} },
+        apiBase: "http://127.0.0.1:3101",
+        sessionToken: "session-token",
+        uploaded: {},
+      }),
+    "HTTP 404",
+    "non-JSON Supabase answer"
+  ); // describeSyncResponse → "Server refused the survey (HTTP 404)."
 }
 
 async function photos() {

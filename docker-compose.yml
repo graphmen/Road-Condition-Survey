@@ -147,6 +147,14 @@ services:
       dockerfile: docker/api/Dockerfile
     restart: unless-stopped
     env_file: .env.docker
+    environment:
+      # Aliases so Auth API matches Next.js server env names
+      SUPABASE_JWT_SECRET: ${JWT_SECRET}
+      SUPABASE_SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY}
+      SUPABASE_ANON_KEY: ${ANON_KEY}
+      AUTH_SECRET: ${AUTH_SECRET:-zim-roads-dev-secret-change-in-production}
+      # Host-facing data API (phones). Overrides .env.docker internal/localhost:8000.
+      SUPABASE_PUBLIC_URL: http://127.0.0.1:54321
     ports:
       - "127.0.0.1:8001:8000"
     depends_on:
@@ -162,6 +170,8 @@ services:
     env_file: .env.docker
     environment:
       BACKEND_URL: http://api:8000
+      AUTH_API_URL: http://api:8000
+      AUTH_SECRET: ${AUTH_SECRET:-zim-roads-dev-secret-change-in-production}
       OFFLINE_MODE: "false"
       CORS_ALLOW_ALL: "true"
     ports:

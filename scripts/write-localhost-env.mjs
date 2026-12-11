@@ -46,6 +46,8 @@ const localEnv = `SUPABASE_URL=http://127.0.0.1:${apiPort}
 SUPABASE_ANON_KEY=${anonKey}
 SUPABASE_SERVICE_ROLE_KEY=${serviceRoleKey}
 SUPABASE_JWT_SECRET=${jwtSecret}
+AUTH_SECRET=zim-roads-dev-secret-change-in-production
+AUTH_API_URL=http://127.0.0.1:8001
 OFFLINE_MODE=false
 NEXT_PUBLIC_GEOSERVER_URL=http://127.0.0.1:8080/geoserver
 `;
@@ -53,3 +55,4 @@ fs.writeFileSync(localPath, localEnv);
 console.log("Wrote .env.local for the Next.js app on this machine.");
 console.log(`PostgREST: http://127.0.0.1:${apiPort}/rest/v1/`);
 console.log("GeoServer: http://127.0.0.1:8080/geoserver");
+console.log("Auth API proxy: http://127.0.0.1:8001 (AUTH_API_URL)");

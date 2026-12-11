@@ -79,13 +79,17 @@ export async function sendSurveyDirect(input: {
   uploaded: Record<string, string>;
   onUploaded?: (fingerprint: string, path: string) => void | Promise<void>;
   onProgress?: (done: number, total: number) => void;
-}): Promise<"sent" | "fallback"> {
+}): Promise<"sent"> {
   const creds = await getDbToken(input.apiBase, input.sessionToken);
-  if (!creds) return "fallback";
+  if (!creds) {
+    throw new Error("Survey upload is not available. Sign in again, then try sync.");
+  }
 
   const draftRecord = input.draft as unknown as Record<string, unknown>;
   const photos = collectSyncPhotos(draftRecord);
-  if (photos.some(needsUpload) && !fileUploadWorks()) return "fallback";
+  if (photos.some(needsUpload) && !fileUploadWorks()) {
+    throw new Error("This device cannot upload survey photos. Update the collector app and try again.");
+  }
 
   const holder = { current: creds };
   const known = { ...input.uploaded };
@@ -127,9 +131,9 @@ export async function sendSurveyDirect(input: {
       )
     );
     if (!put.ok) {
-      const putType = put.headers.get("content-type") || "";
-      if (put.status === 404 || put.status === 503 || !putType.includes("json")) return "fallback";
-      if (put.status >= 500) throw new Error(await describeSyncResponse(put));
+      if (put.status >= 500 || put.status === 404 || put.status === 503) {
+        throw new Error(await describeSyncResponse(put));
+      }
       throw new Error(`Photo ${index + 1} of ${total} did not upload (HTTP ${put.status}).`);
     }
     paths.push(expected);
@@ -163,7 +167,5 @@ export async function sendSurveyDirect(input: {
   );
   if (res.ok) return "sent";
   if (res.status === 400 || res.status === 403) throw new Error(await refusedMessage(res));
-  const rpcType = res.headers.get("content-type") || "";
-  if (res.status === 404 || res.status === 503 || !rpcType.includes("json")) return "fallback";
   throw new Error(await describeSyncResponse(res));
 }

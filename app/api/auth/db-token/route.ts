@@ -1,11 +1,15 @@
 import { NextResponse } from "next/server";
 import { authenticateRequest, authFailure, rejectWriter } from "@/lib/auth/requestAuth";
 import { collectorDbTokenConfigured, mintCollectorDbToken } from "@/lib/auth/dbToken";
+import { proxyAuthIfConfigured } from "@/lib/auth/proxyToAuthApi";
 import { supabaseAnonKey, supabasePublicUrl } from "@/lib/supabaseServer";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(req: Request) {
+  const proxied = await proxyAuthIfConfigured(req, "/api/auth/db-token");
+  if (proxied) return proxied;
+
   try {
     const rejected = await rejectWriter(req, false);
     if (rejected) return rejected;

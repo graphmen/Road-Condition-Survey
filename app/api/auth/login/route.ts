@@ -8,6 +8,7 @@ import {
   recordLoginFailure,
 } from "@/lib/auth/loginThrottle";
 import { hashPassword, verifyPassword } from "@/lib/auth/password";
+import { proxyAuthIfConfigured } from "@/lib/auth/proxyToAuthApi";
 import { authFailure } from "@/lib/auth/requestAuth";
 import { createSessionToken } from "@/lib/auth/session";
 import {
@@ -25,6 +26,9 @@ function unknownUserHash(): string {
 }
 
 export async function POST(req: Request) {
+  const proxied = await proxyAuthIfConfigured(req, "/api/auth/login");
+  if (proxied) return proxied;
+
   let body: { usernameOrEmail?: unknown; password?: unknown };
   try {
     body = await req.json();
