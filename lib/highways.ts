@@ -94,16 +94,16 @@ export function matchHighwayId(record: any): string | null {
   const text = recordRoadBlob(record);
   if (!text) return null;
 
-  for (const h of HIGHWAY_CORRIDORS) {
-    if (CODE_RE[h.id].test(text)) return h.id;
+  for (const id of Object.keys(CODE_RE)) {
+    if (CODE_RE[id].test(text)) return id;
   }
 
-  for (const h of HIGHWAY_CORRIDORS) {
-    if ((PAIRS[h.id] || []).some(([a, b]) => hasPair(text, a, b))) return h.id;
+  for (const id of Object.keys(CODE_RE)) {
+    if ((PAIRS[id] || []).some(([a, b]) => hasPair(text, a, b))) return id;
   }
 
-  for (const h of HIGHWAY_CORRIDORS) {
-    if ((UNIQUE[h.id] || []).some((token) => text.includes(token))) return h.id;
+  for (const id of Object.keys(CODE_RE)) {
+    if ((UNIQUE[id] || []).some((token) => text.includes(token))) return id;
   }
 
   return null;
@@ -113,9 +113,9 @@ export function recordsForHighway(records: any[], id: string): any[] {
   return records.filter((r) => matchHighwayId(r) === id);
 }
 
-export function groupRecordsByHighway(records: any[]): Record<string, any[]> {
+export function groupRecordsByHighway(records: any[], ids: string[] = Object.keys(CODE_RE)): Record<string, any[]> {
   const grouped: Record<string, any[]> = {};
-  for (const h of HIGHWAY_CORRIDORS) grouped[h.id] = [];
+  for (const id of ids) grouped[id] = [];
   for (const r of records) {
     const id = matchHighwayId(r);
     if (id) grouped[id].push(r);

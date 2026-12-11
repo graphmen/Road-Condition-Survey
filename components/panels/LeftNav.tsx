@@ -1,11 +1,13 @@
 "use client";
-import { LayoutDashboard, Map, Route, BarChart2, ClipboardCheck, Camera, FileText, BookOpen, Download, Settings } from "lucide-react";
+import { Activity, LayoutDashboard, Map, Route, BarChart2, ClipboardCheck, Camera, FileText, BookOpen, Download, Settings } from "lucide-react";
+import { canAccessSystemObservability, type UserProfile } from "@/components/helpers";
 
-export type NavModule = "dashboard" | "assets" | "highways" | "analytics" | "survey" | "database" | "gallery" | "reports" | "documents" | "export" | "users" | "approvals" | "settings";
+export type NavModule = "dashboard" | "assets" | "highways" | "analytics" | "survey" | "database" | "gallery" | "reports" | "documents" | "export" | "users" | "approvals" | "settings" | "system";
 
 interface LeftNavProps {
   active: NavModule;
   onSelect: (m: NavModule) => void;
+  currentUser: UserProfile;
 }
 
 type NavItem = { id: NavModule; icon: React.ReactNode; label: string };
@@ -34,10 +36,14 @@ function itemIsActive(active: NavModule, id: NavModule) {
   return active === id;
 }
 
-export default function LeftNav({ active, onSelect }: LeftNavProps) {
+export default function LeftNav({ active, onSelect, currentUser }: LeftNavProps) {
+  const navGroups: NavItem[][] = canAccessSystemObservability(currentUser)
+    ? [...NAV_GROUPS, [{ id: "system", icon: <Activity size={18} />, label: "System" }]]
+    : NAV_GROUPS;
+
   return (
     <nav className="nav-rail" aria-label="Main">
-      {NAV_GROUPS.map((group, gi) => (
+      {navGroups.map((group, gi) => (
         <div key={gi} className="nav-group">
           {gi > 0 && <div className="nav-divider" role="separator" />}
           {group.map((item) => {

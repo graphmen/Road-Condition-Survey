@@ -89,7 +89,7 @@ export default function LayerTreePanel({
       </div>
 
       <div className="layer-tree-footer">
-        Drawing with Leaflet until GeoServer workspace <code>road_condition</code> is connected.
+        Survey layers are drawn from GeoServer.
       </div>
     </div>
   );

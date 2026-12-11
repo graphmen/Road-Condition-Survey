@@ -3,6 +3,7 @@ import type { UserProfile, UserRole } from "@/components/helpers";
 import { canProvisionRole, isSuperAdmin } from "@/components/helpers";
 import {
   authenticateRequest,
+  authFailure,
   unauthorized,
   forbidden,
 } from "@/lib/auth/requestAuth";
@@ -10,17 +11,25 @@ import {
   generateTempPassword,
   hashPassword,
 } from "@/lib/auth/password";
+import { proxyAuthIfConfigured } from "@/lib/auth/proxyToAuthApi";
 import {
-  getUsersStore,
-  writeUsersStore,
+  createUser,
+  isUserAlreadyExists,
+  listUsers,
   stripSecrets,
   provisionableRoles,
   type StoredUser,
 } from "@/lib/auth/usersStore";
+import { appendAuditLog } from "@/lib/auth/auditLog";
 
 function scopeUsersForCaller(allUsers: StoredUser[], caller: UserProfile): UserProfile[] {
   let scoped = allUsers.map(stripSecrets);
-  if (isSuperAdmin(caller) || caller.role === "master_admin" || caller.role === "ict_admin") {
+  if (
+    isSuperAdmin(caller) ||
+    caller.role === "master_admin" ||
+    caller.role === "ict_admin" ||
+    caller.role === "developer"
+  ) {
     return scoped;
   }
   if (caller.role === "provincial_coordinator" && caller.province) {
@@ -41,23 +50,42 @@ function scopeUsersForCaller(allUsers: StoredUser[], caller: UserProfile): UserP
 
 /** GET /api/users — List users (authenticated, scoped) */
 export async function GET(request: Request) {
-  const auth = authenticateRequest(request);
-  if (!auth) return unauthorized();
+  const proxied = await proxyAuthIfConfigured(request, "/api/users");
+  if (proxied) return proxied;
 
-  const allUsers = getUsersStore();
-  const scopedUsers = scopeUsersForCaller(allUsers, auth.user);
+  try {
+    const auth = await authenticateRequest(request);
+    if (!auth) return unauthorized();
 
-  return NextResponse.json({
-    success: true,
-    count: scopedUsers.length,
-    users: scopedUsers,
-    provisionable_roles: provisionableRoles(auth.user),
-  });
+    const allUsers = await listUsers();
+    const scopedUsers = scopeUsersForCaller(allUsers, auth.user);
+
+    return NextResponse.json({
+      success: true,
+      count: scopedUsers.length,
+      users: scopedUsers,
+      provisionable_roles: provisionableRoles(auth.user),
+    });
+  } catch (error) {
+    const down = authFailure(error);
+    if (down) return down;
+    throw error;
+  }
 }
 
 /** POST /api/users — Provision a new account with temporary password */
 export async function POST(request: Request) {
-  const auth = authenticateRequest(request);
+  const proxied = await proxyAuthIfConfigured(request, "/api/users");
+  if (proxied) return proxied;
+
+  let auth;
+  try {
+    auth = await authenticateRequest(request);
+  } catch (error) {
+    const down = authFailure(error);
+    if (down) return down;
+    throw error;
+  }
   if (!auth) return unauthorized();
 
   try {
@@ -90,7 +118,11 @@ export async function POST(request: Request) {
       return forbidden("Only Master Admin can register ICT team members.");
     }
 
-    const allUsers = getUsersStore();
+    if (targetRole === "developer" && !isSuperAdmin(auth.user) && auth.user.role !== "master_admin") {
+      return forbidden("Only Master Admin can register System Developer accounts.");
+    }
+
+    const allUsers = await listUsers();
     if (allUsers.some((u) => u.email.toLowerCase() === String(email).trim().toLowerCase())) {
       return NextResponse.json({ success: false, error: "User with this email already exists" }, { status: 400 });
     }
@@ -109,18 +141,32 @@ export async function POST(request: Request) {
       must_change_password: true,
       is_super_admin: false,
       password_hash: hashPassword(tempPassword),
+      created_at: new Date().toISOString(),
     };
 
-    allUsers.push(newUser);
-    writeUsersStore(allUsers);
+    const saved = await createUser(newUser);
+
+    await appendAuditLog({
+      user_id: auth.user.id,
+      user_role: auth.user.role,
+      action: "USER_CREATED",
+      target_id: saved.id,
+      target_table: "users",
+      details: { role: newUser.role },
+    });
 
     return NextResponse.json({
       success: true,
       message: "Account created successfully",
-      user: stripSecrets(newUser),
+      user: stripSecrets(saved),
       temporary_password: tempPassword,
     });
   } catch (e: unknown) {
+    const down = authFailure(e);
+    if (down) return down;
+    if (isUserAlreadyExists(e)) {
+      return NextResponse.json({ success: false, error: "User with this email already exists" }, { status: 400 });
+    }
     const msg = e instanceof Error ? e.message : "Failed to create user";
     return NextResponse.json({ success: false, error: msg }, { status: 500 });
   }

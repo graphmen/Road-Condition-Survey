@@ -2,7 +2,8 @@
 
 import React, { useState, useEffect, useMemo } from "react";
 import { UserProfile, DeletionRequest, ROLE_LABELS } from "@/components/helpers";
-import { AlertOctagon, CheckCircle2, RefreshCw, Search } from "lucide-react";
+import { authFetch } from "@/lib/authClient";
+import { CheckCircle2, Search } from "lucide-react";
 import ListPager, { LIST_FILTER } from "./ListPager";
 
 const PAGE_SIZE = 12;
@@ -28,12 +29,7 @@ export default function DeletionApprovalsPanel({ currentUser, onToast, onRefresh
   const fetchDeletions = async () => {
     setIsLoading(true);
     try {
-      const query = new URLSearchParams({
-        role: currentUser.role,
-        province: currentUser.province || "",
-        district: currentUser.district || ""
-      });
-      const res = await fetch(`/api/deletions?${query}`);
+      const res = await authFetch("/api/deletions");
       const data = await res.json();
       if (data.success) {
         setRequests(data.requests || []);
@@ -53,15 +49,11 @@ export default function DeletionApprovalsPanel({ currentUser, onToast, onRefresh
     if (!selectedRequest) return;
     setIsSubmitting(true);
     try {
-      const res = await fetch("/api/deletions", {
+      const res = await authFetch("/api/deletions", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "review_deletion",
           request_id: selectedRequest.id,
-          reviewer_id: currentUser.id,
-          reviewer_name: currentUser.full_name,
-          reviewer_role: currentUser.role,
           decision,
           review_notes: reviewNotes
         })
@@ -137,40 +129,29 @@ export default function DeletionApprovalsPanel({ currentUser, onToast, onRefresh
   }, [page, pages]);
 
   return (
-    <div style={{ height: "100%", display: "flex", flexDirection: "column", background: "var(--bg-app)", overflow: "hidden" }}>
-      
-      {/* Header */}
-      <div style={{ background: "#fff", borderBottom: "1px solid var(--border)", padding: "16px 24px", flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12 }}>
-        <div>
-          <h2 style={{ fontSize: 16, fontWeight: 800, color: "var(--text-primary)", margin: 0, display: "flex", alignItems: "center", gap: 8 }}>
-            <AlertOctagon size={20} color="#dc2626" /> Cascading Soft-Delete Approvals &amp; Audit Trail
-          </h2>
-          <p style={{ fontSize: 11, color: "var(--text-secondary)", margin: "2px 0 0 0" }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+
+      {/* Header — matches the other Settings sections */}
+      <div className="settings-section-head" style={{ marginBottom: 2 }}>
+        <div style={{ minWidth: 0 }}>
+          <h2 style={{ fontFamily: "var(--font-title)", fontSize: 15, fontWeight: 700, color: "var(--text-primary)", margin: 0 }}>Deletion approvals</h2>
+          <p style={{ fontSize: 12.5, color: "var(--text-secondary)", margin: "2px 0 0" }}>
             Review, approve, or reject field asset deletion requests escalated to your supervisor role.
           </p>
-        </div>
-
-        <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
-          <button
-            onClick={fetchDeletions}
-            style={{ padding: "8px 12px", borderRadius: 8, border: "1px solid var(--border)", background: "#fff", fontSize: 11.5, fontWeight: 700, cursor: "pointer", display: "flex", alignItems: "center", gap: 6 }}
-          >
-            <RefreshCw size={14} className={isLoading ? "spin-icon" : ""} /> Refresh
-          </button>
         </div>
       </div>
 
       {/* Tabs */}
-      <div style={{ background: "#fff", borderBottom: "1px solid var(--border)", padding: "0 24px", display: "flex", gap: 8 }}>
+      <div style={{ borderBottom: "1px solid var(--border)", display: "flex", gap: 4 }}>
         <button
           onClick={() => { setActiveTab("pending"); setPage(0); setCategoryFilter("all"); setProvinceFilter("all"); }}
           style={{
-            padding: "12px 16px", border: "none", borderBottom: activeTab === "pending" ? "3px solid #dc2626" : "3px solid transparent",
-            background: "none", cursor: "pointer", fontSize: 12, fontWeight: 800,
+            padding: "8px 12px", border: "none", borderBottom: activeTab === "pending" ? "2px solid #dc2626" : "2px solid transparent",
+            background: "none", cursor: "pointer", fontSize: 12.5, fontWeight: 700, fontFamily: "var(--font-body)",
             color: activeTab === "pending" ? "#dc2626" : "var(--text-secondary)", display: "flex", alignItems: "center", gap: 6
           }}
         >
-          <span>⏳ Pending Approvals</span>
+          <span>Pending</span>
           <span style={{ background: pendingList.length > 0 ? "rgba(220,38,38,0.15)" : "var(--bg-app)", color: pendingList.length > 0 ? "#dc2626" : "var(--text-muted)", padding: "2px 8px", borderRadius: 10, fontSize: 10 }}>
             {pendingList.length}
           </span>
@@ -179,20 +160,20 @@ export default function DeletionApprovalsPanel({ currentUser, onToast, onRefresh
         <button
           onClick={() => { setActiveTab("history"); setPage(0); setCategoryFilter("all"); setProvinceFilter("all"); }}
           style={{
-            padding: "12px 16px", border: "none", borderBottom: activeTab === "history" ? "3px solid #006633" : "3px solid transparent",
-            background: "none", cursor: "pointer", fontSize: 12, fontWeight: 800,
+            padding: "8px 12px", border: "none", borderBottom: activeTab === "history" ? "2px solid #006633" : "2px solid transparent",
+            background: "none", cursor: "pointer", fontSize: 12.5, fontWeight: 700, fontFamily: "var(--font-body)",
             color: activeTab === "history" ? "#006633" : "var(--text-secondary)", display: "flex", alignItems: "center", gap: 6
           }}
         >
-          <span>📜 Audit History</span>
+          <span>History</span>
           <span style={{ background: "var(--bg-app)", color: "var(--text-muted)", padding: "2px 8px", borderRadius: 10, fontSize: 10 }}>
             {historyList.length}
           </span>
         </button>
       </div>
 
-      <div style={{ padding: "12px 24px", borderBottom: "1px solid var(--border)", background: "#fafcfb", display: "flex", gap: 10, alignItems: "center", flexShrink: 0, flexWrap: "wrap" }}>
-        <div style={{ position: "relative", flex: "2 1 220px", minWidth: 180 }}>
+      <div className="settings-filter-row settings-filter-row--3">
+        <div style={{ position: "relative", minWidth: 0 }}>
           <Search size={13} style={{ position: "absolute", left: 10, top: "50%", transform: "translateY(-50%)", color: "var(--text-muted)" }} />
           <input
             placeholder="Search asset, requester, reason…"
@@ -218,8 +199,8 @@ export default function DeletionApprovalsPanel({ currentUser, onToast, onRefresh
         </span>
       </div>
 
-      {/* Workspace */}
-      <div style={{ flex: 1, overflowY: "auto", padding: 24 }}>
+      {/* Requests */}
+      <div>
         {isLoading ? (
           <div style={{ display: "flex", alignItems: "center", justifyContent: "center", height: 240, color: "var(--text-muted)", fontSize: 12, flexDirection: "column", gap: 10 }}>
             <div style={{ width: 28, height: 28, border: "3px solid rgba(220,38,38,0.15)", borderTop: "3px solid #dc2626", borderRadius: "50%", animation: "spin 0.8s linear infinite" }} />
@@ -241,13 +222,13 @@ export default function DeletionApprovalsPanel({ currentUser, onToast, onRefresh
             <div style={{ fontSize: 12, marginTop: 4 }}>Clear search or change asset type or province.</div>
           </div>
         ) : (
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(360px, 1fr))", gap: 16 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))", gap: 10 }}>
             {pageSlice.map(r => (
               <div
                 key={r.id}
                 style={{
-                  background: "#fff", borderRadius: 12, border: "1px solid var(--border)", padding: 18,
-                  boxShadow: "0 2px 8px rgba(0,0,0,0.04)", display: "flex", flexDirection: "column", justifyContent: "space-between"
+                  background: "var(--bg-card)", borderRadius: 8, border: "1px solid var(--border)", padding: 14,
+                  display: "flex", flexDirection: "column", justifyContent: "space-between"
                 }}
               >
                 <div>
@@ -296,7 +277,9 @@ export default function DeletionApprovalsPanel({ currentUser, onToast, onRefresh
       </div>
 
       {!isLoading && filtered.length > 0 && (
-        <ListPager page={pageSafe} pageSize={PAGE_SIZE} total={filtered.length} onPage={setPage} />
+        <div style={{ border: "1px solid var(--border)", borderRadius: 8, overflow: "hidden" }}>
+          <ListPager page={pageSafe} pageSize={PAGE_SIZE} total={filtered.length} onPage={setPage} />
+        </div>
       )}
 
       {/* Review Modal */}

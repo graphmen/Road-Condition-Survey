@@ -1,17 +1,23 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import { db } from "./lib/db";
 import type { SurveyDraft } from "./lib/db";
-import { slimRawData } from "./lib/slimRawData";
-import { fetchWithTimeout, prepareSyncPayload } from "./lib/prepareSyncPayload";
+import { accuracyFromGps, lineAccuracy } from "./lib/gpsAccuracy";
+import { describeSyncError } from "./lib/prepareSyncPayload";
+import { SessionEndedError } from "./lib/photoUpload";
+import { sendSurveyDirect } from "./lib/directSync";
+import { getDbToken } from "./lib/dbToken";
 import { assetUrl } from "./lib/assets";
 import { SegmentTracker, PAUSED_ROAD_CONTEXT_KEY, SEGMENT_SESSION_KEY, appendPausedLineExcludePoint } from "./components/SegmentTracker";
 import type { SegmentGeometry } from "./components/SegmentTracker";
 import { SurveyProgressPanel } from "./components/SurveyProgressPanel";
 import { MyProgressPage } from "./components/MyProgressPage";
 import { LoginScreen } from "./components/LoginScreen";
+import { ChangePasswordScreen } from "./components/ChangePasswordScreen";
 import {
   getMobileUser,
+  getMobileAuthToken,
   clearMobileAuth,
+  mobileAuthFetch,
   validateMobileSession,
   MOBILE_ROLE_LABELS,
   type MobileUserProfile,
@@ -112,6 +118,9 @@ type PausedRoadContext = {
   surveyDate: string;
   /** Road class chosen before the line was paused. Restored on resume. */
   roadClass?: string;
+  /** Sealed single/dual mode and dual-road phase before the pause. Restored on resume. */
+  sealedCollectionMode?: SealedCollectionMode;
+  dualRoadPhase?: 1 | 2;
   pointCount: number;
   length_m: number;
 };
@@ -514,7 +523,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<"welcome" | "form" | "progress" | "queue" | "settings">("welcome");
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const [filterCategory, setFilterCategory] = useState<string>("all");
-  const [drafts, setDrafts] = useState<SurveyDraft[]>([]);
+  const [allDrafts, setDrafts] = useState<SurveyDraft[]>([]);
   const [editingDraftId, setEditingDraftId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ message: string; type: "success" | "error" | "info" } | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
@@ -537,10 +546,17 @@ export default function App() {
   const [defaultSurveyor, setDefaultSurveyor] = useState("");
   const [isTestingConnection, setIsTestingConnection] = useState(false);
   const [connectionStatus, setConnectionStatus] = useState<"unchecked" | "online" | "offline">("unchecked");
+  const [directWriteNote, setDirectWriteNote] = useState("");
   const [showDevSettings, setShowDevSettings] = useState(false);
   const devClickCountRef = React.useRef(0);
   const [authUser, setAuthUser] = useState<MobileUserProfile | null>(() => getMobileUser());
   const [authChecked, setAuthChecked] = useState(false);
+  // A shared phone keeps every collector's drafts; each collector sees only their own.
+  // Drafts saved before sign-in existed have no user_id and stay visible to everyone.
+  const drafts = useMemo(
+    () => allDrafts.filter((d) => !d.user_id || d.user_id === authUser?.id),
+    [allDrafts, authUser?.id]
+  );
 
   const handleAuthLogin = (user: MobileUserProfile) => {
     setAuthUser(user);
@@ -605,6 +621,10 @@ export default function App() {
     if (ctx.roadCategory === "gravel") setGravelClass(restoredClass);
     else if (ctx.roadCategory === "earth") setEarthClass(restoredClass);
     else setSealedClass(restoredClass);
+    if (ctx.roadCategory === "sealed" && ctx.sealedCollectionMode) {
+      setSealedCollectionMode(ctx.sealedCollectionMode);
+      setDualRoadPhase(ctx.dualRoadPhase ?? 1);
+    }
     setRoadName(ctx.roadName);
     setSectionName(ctx.sectionName);
     setSurveyorName(authUser?.full_name || defaultSurveyor);
@@ -637,8 +657,9 @@ export default function App() {
   const [bestGpsAccuracy, setBestGpsAccuracy] = useState<number | null>(null);
   const liveGpsPosRef = React.useRef<{ lat: number; lng: number; alt: number; acc: number } | null>(null);
   const bestGpsPosRef = React.useRef<{ lat: number; lng: number; alt: number; acc: number } | null>(null);
-  const debugPointGpsLogAtRef = React.useRef(0);
   const pointGpsEngineRef = React.useRef<"bg" | "cap" | "web" | null>(null);
+  /** Blocks a second save while the first is still being written. */
+  const savingDraftRef = React.useRef(false);
   const [imageSadcCompliant, setImageSadcCompliant] = useState<"yes" | "no" | "mixed">("yes");
   const [photos, setPhotos] = useState<string[]>([]);
   const [surveyNotes, setSurveyNotes] = useState("");
@@ -1178,7 +1199,7 @@ export default function App() {
 
   // Load drafts, settings and check connection
   useEffect(() => {
-    setDrafts(db.getDrafts());
+    void db.getDrafts().then(setDrafts);
     setIsOnline(navigator.onLine);
 
     const resolvedUrl = ensureNativeServerUrl();
@@ -1253,19 +1274,6 @@ export default function App() {
     if (!bestGpsPosRef.current || accuracy < bestGpsPosRef.current.acc) {
       bestGpsPosRef.current = fix;
     }
-    // #region agent log
-    try {
-      const now = Date.now();
-      if (now - debugPointGpsLogAtRef.current >= 3000) {
-        debugPointGpsLogAtRef.current = now;
-        const raw = localStorage.getItem(SEGMENT_SESSION_KEY);
-        const sess = raw ? JSON.parse(raw) : null;
-        const last = sess?.points?.[sess.points.length - 1];
-        const distM = last ? Math.round(Math.hypot((last.lat - latitude) * 111320, (last.lng - longitude) * 111320 * Math.cos(latitude * Math.PI / 180)) * 10) / 10 : null;
-        fetch('http://127.0.0.1:7881/ingest/63c8d1b8-da33-490e-a74c-51bee6811989',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'5deffd'},body:JSON.stringify({sessionId:'5deffd',runId:'pre-fix',hypothesisId:'B',location:'App.tsx:applyPointGpsFix',message:'point gps vs paused session',data:{point:{lat:latitude,lng:longitude},sessPhase:sess?.phase??null,sessCount:sess?.points?.length??0,sessLast:last?{lat:last.lat,lng:last.lng}:null,distFromSessLastM:distM},timestamp:Date.now()})}).catch(()=>{});
-      }
-    } catch { /* ignore */ }
-    // #endregion
   }, []);
 
   const stopPointGpsEngine = React.useCallback(async () => {
@@ -1890,7 +1898,7 @@ export default function App() {
     setIsCapturingGps(false);
   };
 
-  const clearForm = () => {
+  const clearForm = (options: { keepPausedLine?: boolean } = {}) => {
     setSectionName("");
     setChainageFrom("");
     setChainageTo("");
@@ -1967,7 +1975,8 @@ export default function App() {
     setSealedC2EdgeDrop("no_edge_break");
     setSealedC2Ravelling("none");
     setSealedC2RidingQuality("good");
-    resetSealedDualCollection();
+    // A paused line still owns its collection mode, phase and completed segments
+    if (!options.keepPausedLine) resetSealedDualCollection();
     setGravelCorrugationsSeverity("none");
     setGravelCrossSectionSeverity("none");
     setGravelDrainageSeverity("none");
@@ -2391,8 +2400,14 @@ export default function App() {
     showToast(`Loaded draft for editing.`, "info");
   };
 
-  const handleSaveForm = (e: React.FormEvent, saveAsDraft: boolean) => {
+  const handleSaveForm = async (e: React.FormEvent, saveAsDraft: boolean) => {
     e.preventDefault();
+    if (savingDraftRef.current) return;
+    // A dual survey is queued once, with both carriageways; Road 1 alone can only be a draft
+    if (!saveAsDraft && isSealedDualMode && dualRoadPhase === 1) {
+      showToast("Record Road 2 before queueing. Tap End Road 1 → Road 2, or Save Draft to finish later.", "info");
+      return;
+    }
 
     let gpsForSave = gps;
 
@@ -2815,15 +2830,45 @@ export default function App() {
       }
     }
 
+    draftData.gps_accuracy_m = isRoadType
+      ? lineAccuracy([
+          { avg: draftData.road_segment_avg_accuracy_m, count: draftData.road_segment_point_count },
+          { avg: draftData.road_segment_avg_accuracy_m_2, count: draftData.road_segment_point_count_2 },
+        ])
+      : accuracyFromGps(draftData.gps);
+
     const skippedInProgressSegment = isRoadType && !!segmentGeometry;
 
-    if (editingDraftId) {
-      db.updateDraft(editingDraftId, draftData);
-      showToast(`${assetCategory.toUpperCase()} survey updated (${saveAsDraft ? "Draft" : "Queued"})!`, "success");
-    } else {
-      db.addDraft(draftData);
-      showToast(`${assetCategory.toUpperCase()} survey saved as ${saveAsDraft ? "Draft" : "Queued for Sync"}!`, "success");
+    savingDraftRef.current = true;
+    let stored: SurveyDraft | null;
+    try {
+      // Editing keeps the collector who recorded the survey
+      const original = editingDraftId ? allDrafts.find((d) => d.id === editingDraftId) : undefined;
+      stored = editingDraftId
+        ? await db.updateDraft(
+            editingDraftId,
+            original?.user_id
+              ? { ...draftData, user_id: original.user_id, surveyor_name: original.surveyor_name }
+              : draftData
+          )
+        : await db.addDraft(draftData);
+    } finally {
+      savingDraftRef.current = false;
     }
+    if (!stored) {
+      // Keep the form and its auto-saved copy so nothing is lost
+      showToast(
+        "Could not save this survey: device storage is full. Sync your queued surveys, then save again. Your form has been kept.",
+        "error"
+      );
+      return;
+    }
+    showToast(
+      editingDraftId
+        ? `${assetCategory.toUpperCase()} survey updated (${saveAsDraft ? "Draft" : "Queued"})!`
+        : `${assetCategory.toUpperCase()} survey saved as ${saveAsDraft ? "Draft" : "Queued for Sync"}!`,
+      "success"
+    );
 
     if (skippedInProgressSegment) {
       showToast("In-progress segment was not included — only completed segments were saved.", "info");
@@ -2833,13 +2878,12 @@ export default function App() {
     localStorage.removeItem("roads_temp_draft");
     setHasTempDraft(false);
 
-    const updated = db.getDrafts();
-    setDrafts(updated);
+    setDrafts(await db.getDrafts());
 
     // Keep paused line session when saving a point asset mid-route
     const keepPausedLine = !isRoadType && !!pausedRoadContext;
     const pausedSnapshot = pausedRoadContext;
-    clearForm();
+    clearForm({ keepPausedLine });
     // Clear GPS refs so the next point asset cannot reuse this fix
     liveGpsPosRef.current = null;
     bestGpsPosRef.current = null;
@@ -2854,17 +2898,6 @@ export default function App() {
         const pointLat = Number(parts[0]);
         const pointLng = Number(parts[1]);
         appendPausedLineExcludePoint(pointLat, pointLng);
-        // #region agent log
-        let sessLast = null as { lat: number; lng: number } | null;
-        let sessCount = 0;
-        try {
-          const sess = JSON.parse(localStorage.getItem(SEGMENT_SESSION_KEY) || "null");
-          sessCount = sess?.points?.length || 0;
-          const last = sess?.points?.[sessCount - 1];
-          if (last) sessLast = { lat: last.lat, lng: last.lng };
-        } catch { /* ignore */ }
-        fetch('http://127.0.0.1:7881/ingest/63c8d1b8-da33-490e-a74c-51bee6811989',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'5deffd'},body:JSON.stringify({sessionId:'5deffd',runId:'post-fix',hypothesisId:'E',location:'App.tsx:savePointKeepLine',message:'saved point while line paused',data:{assetCategory,point:{lat:pointLat,lng:pointLng},sessCount,sessLast},timestamp:Date.now()})}).catch(()=>{});
-        // #endregion
       }
       showToast(
         `Point saved. Resume ${pausedSnapshot.roadCategory} line (${pausedSnapshot.pointCount} GPS pts) when ready.`,
@@ -2875,13 +2908,13 @@ export default function App() {
     }
   };
 
-  const handleDeleteDraft = (id: string) => {
+  const handleDeleteDraft = async (id: string) => {
     const target = drafts.find((d) => d.id === id);
     const kind = target?.status === "queued" ? "queued survey" : "draft";
     if (!window.confirm(`Delete this ${kind}? This cannot be undone.`)) return;
-    db.deleteDraft(id);
-    setDrafts(db.getDrafts());
-    showToast("Survey draft deleted.", "info");
+    const deleted = await db.deleteDraft(id);
+    setDrafts(await db.getDrafts());
+    showToast(deleted ? "Survey draft deleted." : "Could not delete the draft. Try again.", deleted ? "info" : "error");
   };
 
   const handleSyncDrafts = async () => {
@@ -2895,298 +2928,9 @@ export default function App() {
     setSyncProgress({ current: 0, total: queuedDrafts.length, currentName: "" });
     showToast(`Uploading ${queuedDrafts.length} queued surveys directly to server...`, "info");
 
-    const SUPABASE_URL = "https://kchmhpwmyubesocdssga.supabase.co";
-    const SUPABASE_ANON_KEY = "sb_publishable_XVL14JBx0YdcbqXlUEsN7w_8xhPeA4W";
-
     let successCount = 0;
-
-    const categoryToTable: Record<string, string> = {
-      sealed: "survey_sealed_roads",
-      gravel: "survey_gravel_roads",
-      earth: "survey_earth_roads",
-      bridge: "survey_bridges",
-      footbridge: "survey_footbridges",
-      rail_crossing: "survey_rail_crossings",
-      tollgate: "survey_tollgates",
-      layby: "survey_laybys",
-      busstop: "survey_busstops",
-      junction: "survey_junctions",
-      road_rupture: "survey_road_ruptures",
-      sign: "survey_road_signs",
-      shelvet: "survey_shelvets",
-      culvert: "survey_culverts",
-      piped_causeway: "survey_piped_causeways",
-      drift: "survey_drifts",
-      grid: "survey_grids",
-      catchpit: "survey_catchpits",
-      traffic_calming: "survey_traffic_calming",
-      traffic_lights: "survey_traffic_lights",
-      streetlight: "survey_streetlights"
-    };
-
-    const mapDraftToSupabaseTable = (draft: any, tableName: string) => {
-      const syncPayload = prepareSyncPayload(draft as unknown as Record<string, unknown>);
-      const payloadPhotos: string[] = [];
-      const addPayloadPhoto = (item: unknown) => {
-        if (typeof item === "string" && item.trim()) payloadPhotos.push(item.trim());
-      };
-      if (Array.isArray(syncPayload.photos)) syncPayload.photos.forEach(addPayloadPhoto);
-      addPayloadPhoto(syncPayload.photo);
-      const uploadPhotos = Array.from(new Set(payloadPhotos));
-
-      const row: any = {
-        survey_id:            draft.id,
-        asset_category:       draft.asset_category || Object.keys(categoryToTable).find(k => categoryToTable[k] === tableName) || null,
-        road_name:            draft.road_name || null,
-        section_name:         draft.section_name || null,
-        surveyor_name:        draft.surveyor_name || null,
-        survey_date:          draft.survey_date || null,
-        gps_point:            draft.gps || null,
-        image_sadc_compliant: draft.image_SADC_compliant || draft.image_sadc_compliant || "yes",
-        photo:                uploadPhotos[0] || null,
-        photos:               uploadPhotos.length > 0 ? uploadPhotos : null,
-        raw_data:             syncPayload.raw_data ?? slimRawData(draft as Record<string, unknown>),
-        source:               "mobile_app"
-      };
-
-      const isRoadTable = tableName === "survey_sealed_roads" || tableName === "survey_gravel_roads" || tableName === "survey_earth_roads";
-
-      if (isRoadTable) {
-        row.segment_geojson = draft.road_segment_geojson || null;
-        row.segment_length_m = draft.road_segment_length_m || null;
-        row.segment_point_count = draft.road_segment_point_count || null;
-        row.segment_avg_accuracy = draft.road_segment_avg_accuracy_m || null;
-        row.segment_start_time = draft.road_segment_start_time || null;
-        row.segment_end_time = draft.road_segment_end_time || null;
-      }
-
-      if (tableName === "survey_sealed_roads") {
-        row.road_condition = draft.paved_road_condition || null;
-        row.road_class = draft.paved_road_class || null;
-
-        row.paved_road_name = draft.paved_road_name || null;
-        row.paved_road_class = draft.paved_road_class || null;
-        row.paved_road_type = draft.paved_road_type || null;
-        row.paved_road_condition = draft.paved_road_condition || null;
-        row.pothole_patches = draft.pothole_patches || null;
-        row.road_name_002 = draft.Road_Name_002 || null;
-        row.route_number_004 = draft.Route_number_004 || null;
-        row.road_class_002 = draft.Road_Class_002 || null;
-        row.road_type = draft.Road_Type || null;
-        row.climate_region_001 = draft.Climate_Region_001 || null;
-        row.terrain_type_002 = draft.Terrain_Type_002 || null;
-        row.datum_point_reference_description = draft.Datum_point_reference_description || null;
-        row.authority_name_002 = draft.Authority_Name_002 || null;
-        row.number_of_lanes_per_carriageway = draft.Number_of_Lanes_per_carriageway !== undefined ? Number(draft.Number_of_Lanes_per_carriageway) : null;
-        row.road_length_km = draft.Road_Length_km !== undefined ? Number(draft.Road_Length_km) : null;
-        row.chainage_from_km_002 = draft.Chainage_from_km_002 !== undefined ? Number(draft.Chainage_from_km_002) : null;
-        row.chainage_to_km_002 = draft.Chainage_to_km_002 !== undefined ? Number(draft.Chainage_to_km_002) : null;
-        row.segment_length_km_002 = draft.Segment_Length_Km_002 !== undefined ? Number(draft.Segment_Length_Km_002) : null;
-        row.road_width_m_002 = draft.Road_width_m_002 !== undefined ? Number(draft.Road_width_m_002) : null;
-        row.shoulder_width_m = draft.Shoulder_Width_m !== undefined ? Number(draft.Shoulder_Width_m) : null;
-        row.drainage_type_002_001 = draft.Drainage_Type_002_001 || null;
-        row.servitude_vegetation_001 = draft.servitude_vegetation_001 || null;
-        row.narrow_cracks_degree = draft.Narrow_cracks_degree || null;
-        row.wide_cracks_degree = draft.Wide_cracks_degree || null;
-        row.pothole_patches_degree = draft.Pothole_patches_degree || null;
-        row.rutting_degree = draft.Rutting_degree || null;
-        row.edge_breaks_degree = draft.Edge_breaks_Degree || null;
-        row.edge_drop_degree = draft.Edge_Drop_Degree || null;
-        row.drainage_001 = draft.Drainage_001 || null;
-        row.ravelling_degree = draft.Ravelling_Degree || null;
-        row.riding_quality_degree_001 = draft.Riding_quality_degree_001 || null;
-        row.road_markings = draft.Road_markings || null;
-        row.road_studs = draft.Road_studs || null;
-        row.passability_002 = draft.Passability_002 || null;
-        row.year_constructed_to_sealed_standard = draft.Year_constructed_to_sealed_standard !== undefined ? Number(draft.Year_constructed_to_sealed_standard) : null;
-        row.last_surface_year = draft.Last_surface_year !== undefined ? Number(draft.Last_surface_year) : null;
-        row.surface_type = draft.Surface_type || null;
-        row.pothole_density = draft.Pothole_density || null;
-        row.cycle_track = draft.Cycle_track || null;
-        row.drainage_lining = draft.Drainage_lining || null;
-        row.road_markings_visible = draft.Road_markings_visible || null;
-        row.median_type = draft.Median_type || null;
-        row.carriage1_narrow_cracks = draft.Carriage1_Narrow_cracks || null;
-        row.carriage1_wide_cracks = draft.Carriage1_Wide_cracks || null;
-        row.carriage1_pothole_patches = draft.Carriage1_Pothole_patches || null;
-        row.carriage1_rutting = draft.Carriage1_Rutting || null;
-        row.carriage1_edge_breaks = draft.Carriage1_Edge_breaks || null;
-        row.carriage1_edge_drop = draft.Carriage1_Edge_drop || null;
-        row.carriage1_ravelling = draft.Carriage1_Ravelling || null;
-        row.carriage1_riding_quality = draft.Carriage1_Riding_quality || null;
-        row.carriage2_narrow_cracks = draft.Carriage2_Narrow_cracks || null;
-        row.carriage2_wide_cracks = draft.Carriage2_Wide_cracks || null;
-        row.carriage2_pothole_patches = draft.Carriage2_Pothole_patches || null;
-        row.carriage2_rutting = draft.Carriage2_Rutting || null;
-        row.carriage2_edge_breaks = draft.Carriage2_Edge_breaks || null;
-        row.carriage2_edge_drop = draft.Carriage2_Edge_drop || null;
-        row.carriage2_ravelling = draft.Carriage2_Ravelling || null;
-        row.carriage2_riding_quality = draft.Carriage2_Riding_quality || null;
-      } else if (tableName === "survey_gravel_roads") {
-        row.road_condition = draft.gravel_condition || null;
-        row.road_class = draft.gravel_road_class || null;
-
-        row.gravel_road_name = draft.gravel_road_name || null;
-        row.gravel_road_class = draft.gravel_road_class || null;
-        row.gravel_thickness = draft.gravel_thickness || null;
-        row.gravel_condition = draft.gravel_condition || null;
-        row.drainage_condition = draft.drainage_condition || null;
-        row.road_name_gravel = draft.Road_Name || null;
-        row.route_number = draft.Route_Number || null;
-        row.road_length = draft.Road_Length !== undefined ? Number(draft.Road_Length) : null;
-        row.datum_point_description = draft.Datum_point_description || null;
-        row.road_class_raw = draft.Road_Class || null;
-        row.authority_name = draft.Authority_Name || null;
-        row.servitude_vegetation = draft.servitude_vegetation || null;
-        row.climate_region = draft.Climate_Region || null;
-        row.terrain_type = draft.Terrain_Type || null;
-        row.chainage_from_km = draft.Chainage_From_km !== undefined ? Number(draft.Chainage_From_km) : null;
-        row.chainage_to_km = draft.Chainage_To_km !== undefined ? Number(draft.Chainage_To_km) : null;
-        row.segment_length_km = draft.Segment_Length_km !== undefined ? Number(draft.Segment_Length_km) : null;
-        row.road_width_m = draft.Road_Width_m !== undefined ? Number(draft.Road_Width_m) : null;
-        row.drainage_type = draft.Drainage_Type || null;
-        row.cross_section = draft.Cross_section || null;
-        row.gravel_thickness_mm = draft.Gravel_Thickness_mm || null;
-        row.corrugations = draft.Corrugations || null;
-        row.riding_quality_degree = draft.Riding_Quality_degree || null;
-        row.potholes_degree = draft.Potholes_Degree || null;
-        row.passability = draft.Passability || null;
-        row.year_of_construction = draft.Year_of_Counstruction !== undefined ? Number(draft.Year_of_Counstruction) : null;
-        row.age_in_years = draft.Age_in_Years !== undefined ? Number(draft.Age_in_Years) : null;
-        row.last_year_of_re_gravelling = draft.Last_year_of_re_gravelling !== undefined ? Number(draft.Last_year_of_re_gravelling) : null;
-        row.drainage_condition_raw = draft.Drainage_condition || null;
-        row.gravel_corrugations_severity = draft.gravel_corrugations_severity || null;
-        row.gravel_cross_section_severity = draft.gravel_cross_section_severity || null;
-        row.gravel_drainage_severity = draft.gravel_drainage_severity || null;
-        row.gravel_potholes_severity = draft.gravel_potholes_severity || null;
-        row.gravel_riding_severity = draft.gravel_riding_severity || null;
-      } else if (tableName === "survey_earth_roads") {
-        row.road_condition = draft.earth_road_condition || null;
-        row.road_class = draft.earth_road_class || null;
-
-        row.earth_road_name = draft.earth_road_name || null;
-        row.earth_road_class = draft.earth_road_class || null;
-        row.earth_road_width = draft.earth_road_width !== undefined ? Number(draft.earth_road_width) : null;
-        row.earth_road_length = draft.earth_road_length !== undefined ? Number(draft.earth_road_length) : null;
-        row.earth_road_condition = draft.earth_road_condition || null;
-        row.earth_road_passability = draft.earth_road_passability || null;
-        row.earth_drainage_type = draft.earth_drainage_type || null;
-        row.earth_drainage_condition = draft.earth_drainage_condition || null;
-        row.earth_terrain = draft.earth_terrain || null;
-        row.earth_climate = draft.earth_climate || null;
-        row.earth_authority = draft.earth_authority || null;
-        row.earth_year_constructed = draft.earth_year_constructed !== undefined ? Number(draft.earth_year_constructed) : null;
-        row.chainage_from_km = draft.chainage_from_km !== undefined ? Number(draft.chainage_from_km) : null;
-        row.chainage_to_km = draft.chainage_to_km !== undefined ? Number(draft.chainage_to_km) : null;
-      } else if (tableName === "survey_catchpits") {
-        row.catchpit_condition = draft.catchpit_condition || null;
-      } else if (tableName === "survey_traffic_calming") {
-        row.traffic_calming_type = draft.traffic_calming_type || null;
-        row.traffic_calming_condition = draft.traffic_calming_condition || null;
-      } else if (tableName === "survey_bridges") {
-        row.bridge = draft.bridge || null;
-        row.bridge_length_m = draft.bridge_length_m !== undefined ? Number(draft.bridge_length_m) : null;
-        row.bridge_width_m = draft.bridge_width_m !== undefined ? Number(draft.bridge_width_m) : null;
-        row.bridge_spans = draft.bridge_spans !== undefined ? Number(draft.bridge_spans) : null;
-        row.bridge_approach_condition = draft.bridge_approach_condition || null;
-        row.bridge_signage = draft.bridge_signage || null;
-      } else if (tableName === "survey_footbridges") {
-        row.footbridge_name = draft.footbridge_name || null;
-        row.footbridge_type = draft.footbridge_type || null;
-        row.footbridge_condition = draft.footbridge_condition || null;
-        row.footbridge_width = draft.footbridge_width !== undefined ? Number(draft.footbridge_width) : null;
-        row.footbridge_span = draft.footbridge_span !== undefined ? Number(draft.footbridge_span) : null;
-        row.footbridge_material = draft.footbridge_material || null;
-        row.footbridge_crossing = draft.footbridge_crossing || null;
-      } else if (tableName === "survey_rail_crossings") {
-        row.rail_crossing_name = draft.rail_crossing_name || null;
-        row.rail_crossing_type = draft.rail_crossing_type || null;
-        row.rail_crossing_condition = draft.rail_crossing_condition || null;
-        row.rail_crossing_control = draft.rail_crossing_control || null;
-        row.rail_crossing_road_class = draft.rail_crossing_road_class || null;
-      } else if (tableName === "survey_tollgates") {
-        row.tollgate_name = draft.tollgate_name || null;
-        row.tollgate_type = draft.tollgate_type || null;
-        row.tollgate_condition = draft.tollgate_condition || null;
-        row.tollgate_lanes = draft.tollgate_lanes !== undefined ? Number(draft.tollgate_lanes) : null;
-        row.tollgate_operational = draft.tollgate_operational || null;
-      } else if (tableName === "survey_laybys") {
-        row.layby_condition = draft.layby_condition || null;
-        row.layby_surface = draft.layby_surface || null;
-        row.layby_length = draft.layby_length !== undefined ? Number(draft.layby_length) : null;
-        row.layby_drainage = draft.layby_drainage || null;
-      } else if (tableName === "survey_busstops") {
-        row.busstop_type = draft.busstop_type || null;
-        row.busstop_condition = draft.busstop_condition || null;
-        row.busstop_shelter = draft.busstop_shelter || null;
-        row.busstop_drainage = draft.busstop_drainage || null;
-      } else if (tableName === "survey_junctions") {
-        row.junction_type = draft.junction_type || null;
-        row.junction_condition = draft.junction_condition || null;
-        row.junction_control = draft.junction_control || null;
-        row.junction_road_markings = draft.junction_road_markings || null;
-        row.junction_signage = draft.junction_signage || null;
-        row.junction_has_filter_lanes = draft.junction_has_filter_lanes || "no";
-        row.junction_filter_lanes = Array.isArray(draft.junction_filter_lanes) ? draft.junction_filter_lanes : [];
-      } else if (tableName === "survey_road_ruptures") {
-        row.rupture_kind = draft.rupture_kind || null;
-        row.rupture_cause = draft.rupture_cause || null;
-        row.rupture_detour = draft.rupture_detour || null;
-        row.rupture_condition = draft.rupture_condition || null;
-        row.road_condition = draft.rupture_kind === "under_construction"
-          ? "under_construction"
-          : (draft.rupture_condition || "poor");
-      } else if (tableName === "survey_road_signs") {
-        row.sign_type = draft.sign_type || null;
-        row.sign_condition = draft.sign_condition || null;
-        row.sign_sadc_compliant = draft.sign_sadc_compliant || null;
-        row.sign_visibility = draft.sign_visibility || null;
-        row.sign_name = draft.sign_name || null;
-      } else if (tableName === "survey_shelvets") {
-        row.shelvets_type = draft.shelvets_type || null;
-        row.shelvet_condition = draft.shelvet_condition || null;
-        row.shelvet_serviceability = draft.shelvet_serviceability || null;
-      } else if (tableName === "survey_culverts") {
-        row.culvet_class = draft.culvet_class || null;
-        row.culvet_type = draft.culvet_type || null;
-        row.culvet_serviceability = draft.culvet_serviceability || null;
-        row.culvert_size_m2 = draft.culvert_size_m2 !== undefined ? Number(draft.culvert_size_m2) : null;
-        row.culvert_pipe_diameter = draft.culvert_pipe_diameter || null;
-        row.culvert_barrels = draft.culvert_barrels !== undefined ? Number(draft.culvert_barrels) : null;
-      } else if (tableName === "survey_piped_causeways") {
-        row.causeway_name = draft.causeway_name || null;
-        row.causeway_condition = draft.causeway_condition || null;
-        row.causeway_pipe_material = draft.causeway_pipe_material || null;
-        row.causeway_pipe_diameter = draft.causeway_pipe_diameter || null;
-        row.causeway_drainage = draft.causeway_drainage || null;
-        row.causeway_serviceability = draft.causeway_serviceability || null;
-      } else if (tableName === "survey_drifts") {
-        row.drift_name = draft.drift_name || null;
-        row.drift_condition = draft.drift_condition || null;
-        row.drift_surface = draft.drift_surface || null;
-        row.drift_passability = draft.drift_passability || null;
-        row.drift_width = draft.drift_width !== undefined ? Number(draft.drift_width) : null;
-      } else if (tableName === "survey_grids") {
-        row.grid_name = draft.grid_name || null;
-        row.grid_condition = draft.grid_condition || null;
-        row.grid_material = draft.grid_material || null;
-        row.grid_operational = draft.grid_operational || null;
-      } else if (tableName === "survey_traffic_lights") {
-        row.traffic_lights_location = draft.traffic_lights_location || null;
-        row.traffic_lights_condition = draft.traffic_lights_condition || null;
-        row.traffic_lights_operational = draft.traffic_lights_operational || null;
-        row.traffic_lights_type = draft.traffic_lights_type || null;
-        row.traffic_lights_phases = draft.traffic_lights_phases !== undefined ? Number(draft.traffic_lights_phases) : null;
-      } else if (tableName === "survey_streetlights") {
-        row.streetlight_type = draft.streetlight_type || null;
-        row.streetlight_condition = draft.streetlight_condition || null;
-        row.streetlight_power_source = draft.streetlight_power_source || null;
-        row.streetlight_operational = draft.streetlight_operational || null;
-        row.streetlight_count = draft.streetlight_count !== undefined ? Number(draft.streetlight_count) : null;
-      }
-
-      return row;
-    };
+    let sessionEnded = false;
+    let firstFailure = "";
 
     for (let i = 0; i < queuedDrafts.length; i++) {
       const draft = queuedDrafts[i];
@@ -3212,99 +2956,61 @@ export default function App() {
       setSyncProgress({ current: i + 1, total: queuedDrafts.length, currentName: draftName });
 
       try {
-        const category = draft.asset_category || "sealed";
-        const tableName = categoryToTable[category] || "survey_sealed_roads";
-        const syncPayload = prepareSyncPayload(draft as unknown as Record<string, unknown>);
-        const supabaseRow = mapDraftToSupabaseTable({ ...draft, ...syncPayload }, tableName);
         const apiBase = (serverUrl || localStorage.getItem("roads_server_url") || "").replace(/\/$/, "");
-
-        const postToSupabase = async () => {
-          const supabaseRes = await fetchWithTimeout(
-            `${SUPABASE_URL}/rest/v1/${tableName}`,
-            {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-                apikey: SUPABASE_ANON_KEY,
-                Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-                Prefer: "return=minimal,resolution=merge-duplicates",
-              },
-              body: JSON.stringify(supabaseRow),
-            },
-            120_000
-          );
-          if (!supabaseRes.ok) {
-            const errText = await supabaseRes.text();
-            throw new Error(`Server write failed: ${errText.slice(0, 200)}`);
-          }
+        if (!apiBase) {
+          throw new Error("Dashboard server URL is not configured");
+        }
+        let uploadedPhotos: Record<string, string> = { ...(draft.uploaded_photos || {}) };
+        const onUploaded = async (fingerprint: string, path: string) => {
+          uploadedPhotos = { ...uploadedPhotos, [fingerprint]: path };
+          await db.updateDraft(draft.id, { uploaded_photos: uploadedPhotos });
         };
-
-        const postToDashboardApi = async () => {
-          if (!apiBase || apiBase.includes("localhost") || apiBase.includes("127.0.0.1")) {
-            throw new Error("Dashboard API not configured");
-          }
-          const apiRes = await fetchWithTimeout(
-            `${apiBase}/api/roads`,
-            {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ record: syncPayload }),
-            },
-            120_000
-          );
-          if (!apiRes.ok) {
-            const errText = await apiRes.text();
-            throw new Error(`Dashboard API failed: ${errText.slice(0, 200)}`);
-          }
+        const onProgress = (done: number, total: number) => {
+          setSyncProgress({
+            current: i + 1,
+            total: queuedDrafts.length,
+            currentName: `${draftName} — photo ${done} of ${total}`,
+          });
         };
+        await sendSurveyDirect({
+          draft,
+          db,
+          apiBase,
+          sessionToken: getMobileAuthToken() || "",
+          uploaded: uploadedPhotos,
+          onUploaded,
+          onProgress,
+        });
 
-        let synced = false;
-        let lastErr: Error | null = null;
-
-        for (const attempt of [1, 2]) {
-          try {
-            await postToSupabase();
-            synced = true;
-            break;
-          } catch (e) {
-            lastErr = e instanceof Error ? e : new Error(String(e));
-            if (attempt === 1) {
-              await new Promise((r) => setTimeout(r, 1500));
-            }
-          }
+        if (!(await db.deleteDraft(draft.id))) {
+          // Saved on the server; a later retry upserts the same survey_id, so no duplicate.
+          console.warn("Synced survey could not be removed from the phone:", draft.id);
         }
-
-        if (!synced) {
-          try {
-            await postToDashboardApi();
-            synced = true;
-          } catch (apiErr) {
-            lastErr = apiErr instanceof Error ? apiErr : new Error(String(apiErr));
-          }
-        }
-
-        if (!synced) {
-          throw lastErr ?? new Error("Upload failed");
-        }
-
-        db.deleteDraft(draft.id);
         successCount++;
       } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : String(err);
+        if (err instanceof SessionEndedError) {
+          sessionEnded = true;
+          break;
+        }
+        const message = describeSyncError(err);
         console.error("Server sync error:", err);
-        showToast(`Sync failed on ${draftName}: ${message}`, "error");
+        if (!firstFailure) firstFailure = `${draftName}: ${message}`;
+        await db.updateDraft(draft.id, { last_sync_error: message });
       }
     }
 
-    setDrafts(db.getDrafts());
+    setDrafts(await db.getDrafts());
     setIsSyncing(false);
 
-    if (successCount === queuedDrafts.length) {
+    if (sessionEnded) {
+      showToast(`Your session ended. Sign in again to sync. ${queuedDrafts.length - successCount} surveys are kept on this phone.`, "error");
+      handleAuthLogout();
+    } else if (successCount === queuedDrafts.length) {
       showToast(`Successfully uploaded all ${successCount} road surveys to the server!`, "success");
     } else if (successCount > 0) {
-      showToast(`Synced ${successCount} surveys. ${queuedDrafts.length - successCount} drafts failed.`, "error");
+      showToast(`Synced ${successCount}. ${queuedDrafts.length - successCount} failed and stay queued. ${firstFailure}`, "error");
     } else {
-      showToast("Sync failed. Check internet connection and database status.", "error");
+      showToast(`Nothing synced; all surveys stay queued. ${firstFailure}`, "error");
     }
   };
 
@@ -3322,6 +3028,22 @@ export default function App() {
         serverUrl={serverUrl}
         onServerUrlChange={setServerUrl}
         onLoginSuccess={handleAuthLogin}
+      />
+    );
+  }
+
+  if (authUser.must_change_password) {
+    return (
+      <ChangePasswordScreen
+        key={authUser.id}
+        serverUrl={serverUrl}
+        user={authUser}
+        onPasswordChanged={(user) => {
+          setAuthUser(user);
+          setDefaultSurveyor(user.full_name);
+          setSurveyorName(user.full_name);
+        }}
+        onSignOut={handleAuthLogout}
       />
     );
   }
@@ -3677,6 +3399,8 @@ export default function App() {
                         surveyorName: lockedSurveyorName || surveyorName,
                         surveyDate,
                         roadClass: activeRoadClass,
+                        sealedCollectionMode,
+                        dualRoadPhase,
                         pointCount: (() => {
                           try {
                             const sess = JSON.parse(localStorage.getItem(SEGMENT_SESSION_KEY) || "{}");
@@ -4038,7 +3762,7 @@ export default function App() {
                     <>
                       {" "}
                       · {currentRoadSegmentSurveys().length} segment(s) saved ({totalSurveyLengthKm(currentRoadSegmentSurveys())} km).
-                      Record more segments above, queue Road 1 data anytime, or end Road 1 when finished.
+                      Record more segments above, then end Road 1 to record Road 2. Save Draft keeps Road 1 if you need to stop.
                     </>
                   ) : (
                     <> — Record a GPS segment, fill its attributes, then add as many segments as needed on this carriageway.</>
@@ -4063,7 +3787,10 @@ export default function App() {
                 <span> · {totalSurveyLengthKm(currentRoadSegmentSurveys())} km total</span>
                 <p className="mobile-notice-info-hint">
                   Tap <strong>Start GPS Recording</strong> above for the next segment.
-                  {hasSecurableRoadData && !roadSegmentInProgress && " Queue for Sync when you are not recording."}
+                  {hasSecurableRoadData && !roadSegmentInProgress &&
+                    (isSealedDualMode && dualRoadPhase === 1
+                      ? " End Road 1 when this carriageway is done."
+                      : " Queue for Sync when you are not recording.")}
                 </p>
               </div>
             )}
@@ -4167,6 +3894,8 @@ export default function App() {
                     surveyorName: lockedSurveyorName || surveyorName,
                     surveyDate,
                     roadClass: activeRoadClass,
+                    sealedCollectionMode,
+                    dualRoadPhase,
                     pointCount: info.pointCount,
                     length_m: info.length_m,
                   });
@@ -4224,25 +3953,10 @@ export default function App() {
                 <p className="mobile-segment-actions-hint">
                   {segmentRecordingActive
                     ? "Finish or discard the current GPS recording before saving or queueing."
-                    : "Record the next segment above, or secure your work below."}
+                    : isSealedDualMode && dualRoadPhase === 1
+                      ? "Record the next segment above, or End Road 1 below to start Road 2."
+                      : "Record the next segment above, or use Save Draft / Queue below."}
                 </p>
-                <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-                  <button
-                    type="button"
-                    onClick={(e) => handleSaveForm(e, false)}
-                    className="mobile-btn"
-                    style={{ flex: 1, minWidth: "140px" }}
-                    disabled={roadSegmentInProgress}
-                  >
-                    <PlusCircle size={14} />
-                    {isSealedDualMode && dualRoadPhase === 1 ? "Queue Road 1 for Sync" : "Queue for Sync"}
-                  </button>
-                  {isSealedDualMode && dualRoadPhase === 1 && (
-                    <button type="button" onClick={handleEndDualRoad} className="mobile-btn mobile-btn-outline" style={{ flex: 1, minWidth: "140px" }}>
-                      End Road 1 → Road 2
-                    </button>
-                  )}
-                </div>
               </div>
             )}
 
@@ -5876,23 +5590,33 @@ export default function App() {
                 >
                   Save Draft
                 </button>
-                <button
-                  type="submit"
-                  className="mobile-btn"
-                  style={{ flex: 1 }}
-                  disabled={!canSaveOrQueueRoad}
-                >
-                  <PlusCircle size={14} />
-                  <span>
-                    {editingDraftId
-                      ? "Queue Update"
-                      : isSealedDualMode && dualRoadPhase === 1
-                        ? "Queue Road 1 for Sync"
-                      : isSealedDualMode
-                        ? "Queue Dual Survey"
-                        : "Queue for Sync"}
-                  </span>
-                </button>
+                {isSealedDualMode && dualRoadPhase === 1 ? (
+                  <button
+                    type="button"
+                    onClick={handleEndDualRoad}
+                    className="mobile-btn"
+                    style={{ flex: 1 }}
+                    disabled={!canSaveOrQueueRoad}
+                  >
+                    End Road 1 → Road 2
+                  </button>
+                ) : (
+                  <button
+                    type="submit"
+                    className="mobile-btn"
+                    style={{ flex: 1 }}
+                    disabled={!canSaveOrQueueRoad}
+                  >
+                    <PlusCircle size={14} />
+                    <span>
+                      {editingDraftId
+                        ? "Queue Update"
+                        : isSealedDualMode
+                          ? "Queue Dual Survey"
+                          : "Queue for Sync"}
+                    </span>
+                  </button>
+                )}
               </div>
               {isRoadType && !hasSecurableRoadData && (
                 <p style={{ fontSize: "10px", color: "var(--text-muted)", margin: 0, textAlign: "center" }}>
@@ -6090,7 +5814,13 @@ export default function App() {
                         <span className="queue-title">{upperTitle}</span>
                         <span className="queue-subtitle">
                           {draft.road_name.split(" (")[0]}
+                          {draft.gps_accuracy_m ? ` · ±${draft.gps_accuracy_m} m` : ""}
                         </span>
+                        {draft.status === "queued" && draft.last_sync_error && (
+                          <span className="queue-subtitle" style={{ color: "var(--accent-rose)" }}>
+                            Last sync failed: {draft.last_sync_error}
+                          </span>
+                        )}
                       </div>
                       <div style={{ display: "flex", gap: "6px" }}>
                         <button
@@ -6175,21 +5905,46 @@ export default function App() {
                     type="button"
                     onClick={async () => {
                       setIsTestingConnection(true);
+                      let connectionNote: string;
                       try {
-                        const res = await fetch(`${serverUrl}/api/roads`, { method: "GET" });
-                        if (res.ok) {
+                        const res = await mobileAuthFetch(serverUrl, "/api/roads?counts=1", { method: "GET" });
+                        const data = res.ok ? await res.json().catch(() => null) : null;
+                        if (res.status === 401) {
                           setConnectionStatus("online");
-                          showToast("Connection Successful!", "success");
+                          connectionNote = "Server is up. Sign in to load surveys.";
+                        } else if (data && data.source === "server" && !data.fallback) {
+                          setConnectionStatus("online");
+                          connectionNote = "Connection Successful!";
+                        } else if (data) {
+                          setConnectionStatus("offline");
+                          connectionNote = "Server reached, but its survey database is offline.";
                         } else {
                           setConnectionStatus("offline");
-                          showToast("Server returned error response.", "error");
+                          connectionNote = "Server returned error response.";
+                        }
+                      } catch {
+                        setConnectionStatus("offline");
+                        connectionNote = "Failed to connect to server.";
+                      }
+                      let directNote: string;
+                      try {
+                        const session = getMobileAuthToken();
+                        if (!session) {
+                          directNote = "Sign in to check direct upload.";
+                        } else {
+                          const dbToken = await getDbToken(serverUrl, session, { forceRefresh: true });
+                          directNote = dbToken
+                            ? "Direct upload is available."
+                            : "Direct upload is not available on this server. Surveys will send through the dashboard.";
                         }
                       } catch (err) {
-                        setConnectionStatus("offline");
-                        showToast("Failed to connect to server.", "error");
-                      } finally {
-                        setIsTestingConnection(false);
+                        directNote = err instanceof SessionEndedError
+                          ? "Your session ended. Sign in again to send surveys."
+                          : describeSyncError(err);
                       }
+                      setDirectWriteNote(directNote);
+                      showToast(`${connectionNote} ${directNote}`, connectionNote.startsWith("Connection Successful") ? "success" : "error");
+                      setIsTestingConnection(false);
                     }}
                     disabled={isTestingConnection}
                     className="mobile-btn mobile-btn-outline"
@@ -6212,6 +5967,9 @@ export default function App() {
                     Hide Settings
                   </button>
                 </div>
+                {directWriteNote ? (
+                  <div style={{ fontSize: "11px", color: "var(--text-muted)", marginTop: "4px" }}>{directWriteNote}</div>
+                ) : null}
               </div>
             )}
 

@@ -1,0 +1,31 @@
+---
+description: Road Condition Survey source of truth and the rules Cursor must follow
+alwaysApply: true
+---
+
+# Road Condition Survey
+
+The source of truth is `.aiassistant/rules/project.md`. Also follow:
+
+- `.aiassistant/rules/project-architecture.md`
+- `.aiassistant/rules/api.md`
+- `.aiassistant/rules/auth.md`
+- `.aiassistant/rules/collector.md`
+- `.aiassistant/rules/release.md`
+- `.aiassistant/rules/migrations.md`
+- `.aiassistant/rules/react.md`
+- `.aiassistant/rules/security.md`
+- `.aiassistant/rules/data-plane.md`
+- `.aiassistant/rules/map-geoserver.md`
+- `.aiassistant/rules/offline-cache.md`
+- `.aiassistant/rules/testing.md`
+- `.aiassistant/rules/clean-code.md`
+- `.aiassistant/rules/git.md`
+
+This is the MOTID road survey dashboard, not a portfolio site. Do not add `features/projects`, Tailwind, Zod-at-every-boundary, Vitest, or Storybook as a default.
+
+- Sync only through `/api/roads`. Do not point the collector at a hosted Supabase URL.
+- Do not commit or print `.env`, `.env.local`, or `.env.docker`.
+- Draw the map with GeoServer WMS. Layer names must match published layers (`survey_shelvets`).
+- Keep `data/roads-cache.json`. It is not served publicly. A failed database read must not overwrite it.
+- Dashboard dev port is 3101. Do not commit unless asked.

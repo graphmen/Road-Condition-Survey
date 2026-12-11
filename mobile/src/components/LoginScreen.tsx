@@ -2,12 +2,14 @@ import React, { useEffect, useState } from "react";
 import { Lock, Mail, Eye, EyeOff, ShieldCheck, AlertCircle, Key, Globe, Wifi } from "lucide-react";
 import { assetUrl } from "../lib/assets";
 import type { MobileUserProfile } from "../lib/auth";
-import { saveMobileAuth } from "../lib/auth";
+import { clearMobileAuth, mobileAuthFetch, saveMobileAuth } from "../lib/auth";
+import { ChangePasswordScreen } from "./ChangePasswordScreen";
 import { TRAINING_EMAIL, TRAINING_PASSWORD } from "../lib/trainingCredentials";
 import {
   DEFAULT_SERVER_URL,
   ensureNativeServerUrl,
   normalizeServerUrl,
+  resolveAuthApiBase,
   resolveStoredServerUrl,
 } from "../lib/serverConfig";
 
@@ -24,6 +26,7 @@ export function LoginScreen({ serverUrl, onLoginSuccess, onServerUrlChange }: Lo
   const [loading, setLoading] = useState(false);
   const [testing, setTesting] = useState(false);
   const [error, setError] = useState("");
+  const [passwordChangeUser, setPasswordChangeUser] = useState<MobileUserProfile | null>(null);
   const [backendUrl, setBackendUrl] = useState(() => resolveStoredServerUrl() || serverUrl || DEFAULT_SERVER_URL);
 
   useEffect(() => {
@@ -47,11 +50,19 @@ export function LoginScreen({ serverUrl, onLoginSuccess, onServerUrlChange }: Lo
     setTesting(true);
     try {
       const base = normalizeServerUrl(backendUrl);
-      const res = await fetch(`${base}/api/roads`, { method: "GET" });
-      if (!res.ok) {
+      const res = await mobileAuthFetch(base, "/api/roads?counts=1", { method: "GET" });
+      const data = res.ok ? await res.json().catch(() => null) : null;
+      if (res.status === 401) {
+        persistServerUrl(base);
+      } else if (!res.ok) {
         setError(`Server responded with status ${res.status}. Check the URL.`);
+      } else if (!data) {
+        setError("That URL answered, but it is not the survey dashboard. Check the URL.");
       } else {
         persistServerUrl(base);
+        if (data.fallback || data.source !== "server") {
+          setError("Server reached, but its survey database is offline. Surveys cannot sync until it is back.");
+        }
       }
     } catch {
       setError(`Cannot reach ${normalizeServerUrl(backendUrl)}. Check Wi‑Fi/mobile data and the Server URL below.`);
@@ -71,7 +82,8 @@ export function LoginScreen({ serverUrl, onLoginSuccess, onServerUrlChange }: Lo
     persistServerUrl(base);
     setLoading(true);
     try {
-      const res = await fetch(`${base}/api/auth/login`, {
+      const authBase = resolveAuthApiBase(base);
+      const res = await fetch(`${authBase}/api/auth/login`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -79,19 +91,53 @@ export function LoginScreen({ serverUrl, onLoginSuccess, onServerUrlChange }: Lo
           password: password.trim(),
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => null);
+      if (!data) {
+        setError(`Server error (HTTP ${res.status}). Try again later or check the Server URL.`);
+        setLoading(false);
+        return;
+      }
       if (!res.ok || !data.success) {
         setError(data.error || "Login failed.");
         setLoading(false);
         return;
       }
-      saveMobileAuth(data.user, data.token);
-      onLoginSuccess(data.user);
+      const user = {
+        ...data.user,
+        must_change_password: Boolean(data.must_change_password ?? data.user.must_change_password),
+      } as MobileUserProfile;
+      saveMobileAuth(user, data.token);
+      if (user.must_change_password) {
+        setPasswordChangeUser(user);
+        setLoading(false);
+        return;
+      }
+      onLoginSuccess(user);
     } catch {
       setError(`Cannot reach ${base}. Check Server URL below and your internet connection.`);
       setLoading(false);
     }
   };
+
+  if (passwordChangeUser) {
+    return (
+      <ChangePasswordScreen
+        serverUrl={backendUrl}
+        user={passwordChangeUser}
+        initialCurrentPassword={password}
+        onPasswordChanged={(user) => {
+          setPassword("");
+          onLoginSuccess(user);
+        }}
+        onSignOut={() => {
+          clearMobileAuth();
+          setPasswordChangeUser(null);
+          setPassword("");
+          setError("");
+        }}
+      />
+    );
+  }
 
   return (
     <div className="mobile-app-shell" style={{ minHeight: "100vh", display: "flex", flexDirection: "column" }}>

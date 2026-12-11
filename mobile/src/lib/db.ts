@@ -371,62 +371,197 @@ export interface SurveyDraft {
 
   // Draft workflow status
   status?: "draft" | "queued";
+  /** Why the last upload of this survey failed. Cleared when it uploads. */
+  last_sync_error?: string;
+  /** Storage paths already sent for this draft, keyed by a fingerprint of the photo. */
+  uploaded_photos?: Record<string, string>;
   gps_accuracy_threshold?: number;
+  /** Horizontal accuracy of the record in metres: the fix for points, the line average for roads. */
+  gps_accuracy_m?: number;
 }
 
-const STORAGE_KEY = "roads_survey_drafts";
+/** Old store: every draft, photos included, in one localStorage key (about 5 MB on Android). */
+const LEGACY_STORAGE_KEY = "roads_survey_drafts";
+
+const DB_NAME = "roads_collector";
+const DB_VERSION = 1;
+const DRAFTS_STORE = "drafts";
+
+/** `seq` keeps drafts in save order without adding a field to the synced draft. */
+type DraftRow = { id: string; seq: number; draft: SurveyDraft };
+
+let openPromise: Promise<IDBDatabase | null> | null = null;
+
+function requestResult<T>(request: IDBRequest<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+function transactionDone(tx: IDBTransaction): Promise<void> {
+  return new Promise((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error ?? new Error("IndexedDB transaction aborted"));
+  });
+}
+
+/** Returns null when the stored value cannot be parsed, so callers never overwrite it. */
+function readLegacyDrafts(): SurveyDraft[] | null {
+  try {
+    const data = localStorage.getItem(LEGACY_STORAGE_KEY);
+    return data ? JSON.parse(data) : [];
+  } catch (e) {
+    console.error("Failed to load drafts from LocalStorage", e);
+    return null;
+  }
+}
+
+function writeLegacyDrafts(drafts: SurveyDraft[]): boolean {
+  try {
+    localStorage.setItem(LEGACY_STORAGE_KEY, JSON.stringify(drafts));
+    return true;
+  } catch (e) {
+    console.error("Failed to save drafts to LocalStorage", e);
+    return false;
+  }
+}
+
+/**
+ * Copy drafts from the old localStorage key into IndexedDB, then remove the key.
+ * Drafts already in IndexedDB are kept as they are, so a repeated run cannot undo later edits.
+ */
+async function migrateLegacyDrafts(idb: IDBDatabase): Promise<void> {
+  if (localStorage.getItem(LEGACY_STORAGE_KEY) === null) return;
+  const legacy = readLegacyDrafts();
+  if (legacy === null) throw new Error("Legacy drafts could not be read");
+
+  if (legacy.length > 0) {
+    const tx = idb.transaction(DRAFTS_STORE, "readwrite");
+    const done = transactionDone(tx);
+    const store = tx.objectStore(DRAFTS_STORE);
+    const existing = new Set((await requestResult(store.getAllKeys())).map(String));
+    legacy.forEach((draft, index) => {
+      if (!existing.has(draft.id)) {
+        const row: DraftRow = { id: draft.id, seq: index, draft };
+        store.put(row);
+      }
+    });
+    await done;
+  }
+  localStorage.removeItem(LEGACY_STORAGE_KEY);
+}
+
+/** Opens the drafts database once. Resolves to null when IndexedDB cannot be used. */
+function openDraftsDatabase(): Promise<IDBDatabase | null> {
+  if (openPromise) return openPromise;
+  openPromise = (async () => {
+    if (typeof indexedDB === "undefined") return null;
+    try {
+      const request = indexedDB.open(DB_NAME, DB_VERSION);
+      request.onupgradeneeded = () => {
+        request.result.createObjectStore(DRAFTS_STORE, { keyPath: "id" });
+      };
+      const idb = await requestResult(request);
+      await migrateLegacyDrafts(idb);
+      // Ask the WebView not to evict queued surveys under storage pressure.
+      void navigator.storage?.persist?.();
+      return idb;
+    } catch (e) {
+      console.error("IndexedDB unavailable; drafts stay in LocalStorage", e);
+      return null;
+    }
+  })();
+  return openPromise;
+}
+
+async function putRow(idb: IDBDatabase, row: DraftRow): Promise<boolean> {
+  try {
+    const tx = idb.transaction(DRAFTS_STORE, "readwrite");
+    const done = transactionDone(tx);
+    tx.objectStore(DRAFTS_STORE).put(row);
+    await done;
+    return true;
+  } catch (e) {
+    console.error("Failed to save draft", e);
+    return false;
+  }
+}
+
+function newDraftId(): string {
+  return typeof crypto !== "undefined" && crypto.randomUUID
+    ? crypto.randomUUID()
+    : Math.random().toString(36).substring(2, 9);
+}
 
 export const db = {
-  getDrafts(): SurveyDraft[] {
+  async getDrafts(): Promise<SurveyDraft[]> {
     if (typeof window === "undefined") return [];
+    const idb = await openDraftsDatabase();
+    if (!idb) return readLegacyDrafts() ?? [];
     try {
-      const data = localStorage.getItem(STORAGE_KEY);
-      return data ? JSON.parse(data) : [];
+      const rows = (await requestResult(
+        idb.transaction(DRAFTS_STORE).objectStore(DRAFTS_STORE).getAll()
+      )) as DraftRow[];
+      return rows.sort((a, b) => a.seq - b.seq).map((row) => row.draft);
     } catch (e) {
-      console.error("Failed to load drafts from LocalStorage", e);
+      console.error("Failed to load drafts", e);
       return [];
     }
   },
 
-  saveDrafts(drafts: SurveyDraft[]): void {
-    if (typeof window === "undefined") return;
+  /** Returns the stored draft, or null when the device could not store it (for example, storage full). */
+  async addDraft(draft: Omit<SurveyDraft, "id">): Promise<SurveyDraft | null> {
+    const newDraft: SurveyDraft = { ...draft, id: newDraftId() };
+    const idb = await openDraftsDatabase();
+    if (!idb) {
+      const drafts = readLegacyDrafts();
+      if (drafts === null) return null;
+      drafts.push(newDraft);
+      return writeLegacyDrafts(drafts) ? newDraft : null;
+    }
+    return (await putRow(idb, { id: newDraft.id, seq: Date.now(), draft: newDraft })) ? newDraft : null;
+  },
+
+  /** Returns the updated draft, or null when it was not found or could not be stored. */
+  async updateDraft(id: string, updatedFields: Partial<SurveyDraft>): Promise<SurveyDraft | null> {
+    const idb = await openDraftsDatabase();
+    if (!idb) {
+      const drafts = readLegacyDrafts();
+      const index = drafts?.findIndex((d) => d.id === id) ?? -1;
+      if (!drafts || index === -1) return null;
+      drafts[index] = { ...drafts[index], ...updatedFields } as SurveyDraft;
+      return writeLegacyDrafts(drafts) ? drafts[index] : null;
+    }
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(drafts));
+      const row = (await requestResult(
+        idb.transaction(DRAFTS_STORE).objectStore(DRAFTS_STORE).get(id)
+      )) as DraftRow | undefined;
+      if (!row) return null;
+      const draft = { ...row.draft, ...updatedFields } as SurveyDraft;
+      return (await putRow(idb, { ...row, draft })) ? draft : null;
     } catch (e) {
-      console.error("Failed to save drafts to LocalStorage", e);
+      console.error("Failed to update draft", e);
+      return null;
     }
   },
 
-  addDraft(draft: Omit<SurveyDraft, "id">): SurveyDraft {
-    const newDraft: SurveyDraft = {
-      ...draft,
-      id: typeof crypto !== "undefined" && crypto.randomUUID 
-        ? crypto.randomUUID() 
-        : Math.random().toString(36).substring(2, 9),
-    };
-    const drafts = this.getDrafts();
-    drafts.push(newDraft);
-    this.saveDrafts(drafts);
-    return newDraft;
+  async deleteDraft(id: string): Promise<boolean> {
+    const idb = await openDraftsDatabase();
+    if (!idb) {
+      const drafts = readLegacyDrafts();
+      return drafts !== null && writeLegacyDrafts(drafts.filter((d) => d.id !== id));
+    }
+    try {
+      const tx = idb.transaction(DRAFTS_STORE, "readwrite");
+      const done = transactionDone(tx);
+      tx.objectStore(DRAFTS_STORE).delete(id);
+      await done;
+      return true;
+    } catch (e) {
+      console.error("Failed to delete draft", e);
+      return false;
+    }
   },
-
-  deleteDraft(id: string): void {
-    const drafts = this.getDrafts();
-    const filtered = drafts.filter((d) => d.id !== id);
-    this.saveDrafts(filtered);
-  },
-
-  updateDraft(id: string, updatedFields: Partial<SurveyDraft>): SurveyDraft | null {
-    const drafts = this.getDrafts();
-    const index = drafts.findIndex((d) => d.id === id);
-    if (index === -1) return null;
-    drafts[index] = { ...drafts[index], ...updatedFields } as SurveyDraft;
-    this.saveDrafts(drafts);
-    return drafts[index];
-  },
-
-  clearDrafts(): void {
-    if (typeof window === "undefined") return;
-    localStorage.removeItem(STORAGE_KEY);
-  }
 };

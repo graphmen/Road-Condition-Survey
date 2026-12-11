@@ -15,4 +15,4 @@ New-Item -ItemType Directory -Force -Path $dest | Out-Null
 Copy-Item -Recurse -Force (Join-Path $src "*") $dest
 
 Write-Host "Collector web preview copied to public/collector"
-Write-Host "Open: http://localhost:3000/collector (or :3001 if 3000 is busy)"
+Write-Host "Open: http://localhost:3101/collector"

@@ -12,6 +12,7 @@ import {
   normalizePhotos,
 } from "@/components/helpers";
 import { OVERLAY_GROUPS } from "@/lib/mapLayers";
+import { authFetch } from "@/lib/authClient";
 import { useCategoryBrowse } from "@/hooks/useCategoryBrowse";
 
 const GALLERY_PAGE_SIZE = 24;
@@ -51,7 +52,7 @@ function GalleryCard({
     if (!id) return;
 
     setLoading(true);
-    fetch(`/api/roads?photoFor=${encodeURIComponent(id)}`)
+    authFetch(`/api/roads?photoFor=${encodeURIComponent(id)}`)
       .then((res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return res.json();

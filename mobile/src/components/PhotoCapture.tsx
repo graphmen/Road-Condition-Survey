@@ -71,7 +71,8 @@ function captureViaGetUserMedia(): Promise<string> {
     video.setAttribute("autoplay", "true");
     video.muted = true;
     Object.assign(video.style, {
-      flex: "1",
+      flex: "1 1 0",
+      minHeight: "0",
       width: "100%",
       objectFit: "cover",
       background: "#000",
@@ -80,9 +81,12 @@ function captureViaGetUserMedia(): Promise<string> {
     const bar = document.createElement("div");
     Object.assign(bar.style, {
       display: "flex",
+      flexShrink: "0",
       gap: "12px",
       padding: "16px",
       paddingBottom: "max(16px, env(safe-area-inset-bottom))",
+      paddingLeft: "max(16px, env(safe-area-inset-left))",
+      paddingRight: "max(16px, env(safe-area-inset-right))",
       background: "rgba(0,0,0,0.85)",
       justifyContent: "center",
       alignItems: "center",

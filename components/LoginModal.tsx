@@ -3,22 +3,24 @@ import { useState } from "react";
 import { Lock, Mail, Eye, EyeOff, ShieldCheck, AlertCircle, Key, LifeBuoy } from "lucide-react";
 import { UserProfile } from "@/components/helpers";
 import { setInactivityTimestamp } from "@/hooks/useInactivityTimeout";
-import { saveAuthSession, authFetch } from "@/lib/authClient";
+import { getAuthToken, saveAuthSession, authFetch } from "@/lib/authClient";
 import { TRAINING_EMAIL, TRAINING_PASSWORD } from "@/lib/trainingCredentials";
 
 interface LoginModalProps {
   onLoginSuccess: (user: UserProfile) => void;
+  forcedPasswordChangeUser?: UserProfile | null;
 }
 
-export default function LoginModal({ onLoginSuccess }: LoginModalProps) {
+export default function LoginModal({ onLoginSuccess, forcedPasswordChangeUser = null }: LoginModalProps) {
   const [usernameOrEmail, setUsernameOrEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [mode, setMode] = useState<"login" | "recover" | "change">("login");
-  const [pendingUser, setPendingUser] = useState<UserProfile | null>(null);
-  const [pendingToken, setPendingToken] = useState("");
+  const [mode, setMode] = useState<"login" | "recover" | "change">(() => forcedPasswordChangeUser ? "change" : "login");
+  const [pendingUser, setPendingUser] = useState<UserProfile | null>(forcedPasswordChangeUser);
+  const [pendingToken, setPendingToken] = useState(() => forcedPasswordChangeUser ? getAuthToken() || "" : "");
+  const [restoreChange, setRestoreChange] = useState(Boolean(forcedPasswordChangeUser));
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [recoveryKey, setRecoveryKey] = useState("");
@@ -71,6 +73,10 @@ export default function LoginModal({ onLoginSuccess }: LoginModalProps) {
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
+    if (restoreChange && !password) {
+      setError("Enter your current password.");
+      return;
+    }
     if (newPassword.length < 8) {
       setError("Password must be at least 8 characters.");
       return;
@@ -222,10 +228,83 @@ export default function LoginModal({ onLoginSuccess }: LoginModalProps) {
 
           {mode === "change" && (
             <form onSubmit={handleChangePassword} style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-              <input type="password" placeholder="New password (min 8 chars)" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} style={{ width: "100%", padding: 10, borderRadius: 8, border: "1px solid #cbd5e1", boxSizing: "border-box" }} required />
-              <input type="password" placeholder="Confirm new password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} style={{ width: "100%", padding: 10, borderRadius: 8, border: "1px solid #cbd5e1", boxSizing: "border-box" }} required />
-              <button type="submit" disabled={loading} style={{ background: "#006633", color: "#fff", border: "none", borderRadius: 8, padding: 12, fontWeight: 800, cursor: "pointer" }}>
-                {loading ? "Saving..." : "Save & Continue"}
+              {restoreChange && (
+                <div>
+                  <label htmlFor="login-current-password" style={{ display: "block", fontSize: 11, fontWeight: 700, color: "#334155", marginBottom: 5 }}>
+                    CURRENT PASSWORD
+                  </label>
+                  <div style={{ position: "relative" }}>
+                    <Lock size={15} style={{ position: "absolute", left: 12, top: 12, color: "#94a3b8" }} />
+                    <input
+                      id="login-current-password"
+                      type="password"
+                      placeholder="Enter your current password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      autoComplete="current-password"
+                      style={{ width: "100%", padding: "10px 12px 10px 36px", borderRadius: 8, border: "1px solid #cbd5e1", fontSize: 12.5, boxSizing: "border-box" }}
+                      required
+                    />
+                  </div>
+                </div>
+              )}
+              <div>
+                <label htmlFor="login-new-password" style={{ display: "block", fontSize: 11, fontWeight: 700, color: "#334155", marginBottom: 5 }}>
+                  NEW PASSWORD
+                </label>
+                <div style={{ position: "relative" }}>
+                  <Key size={15} style={{ position: "absolute", left: 12, top: 12, color: "#94a3b8" }} />
+                  <input
+                    id="login-new-password"
+                    type="password"
+                    placeholder="At least 8 characters"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    autoComplete="new-password"
+                    minLength={8}
+                    style={{ width: "100%", padding: "10px 12px 10px 36px", borderRadius: 8, border: "1px solid #cbd5e1", fontSize: 12.5, boxSizing: "border-box" }}
+                    required
+                  />
+                </div>
+              </div>
+              <div>
+                <label htmlFor="login-confirm-password" style={{ display: "block", fontSize: 11, fontWeight: 700, color: "#334155", marginBottom: 5 }}>
+                  CONFIRM NEW PASSWORD
+                </label>
+                <div style={{ position: "relative" }}>
+                  <Lock size={15} style={{ position: "absolute", left: 12, top: 12, color: "#94a3b8" }} />
+                  <input
+                    id="login-confirm-password"
+                    type="password"
+                    placeholder="Re-enter new password"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    autoComplete="new-password"
+                    minLength={8}
+                    style={{ width: "100%", padding: "10px 12px 10px 36px", borderRadius: 8, border: "1px solid #cbd5e1", fontSize: 12.5, boxSizing: "border-box" }}
+                    required
+                  />
+                </div>
+              </div>
+              <button
+                type="submit"
+                disabled={loading}
+                style={{
+                  background: loading ? "#94a3b8" : "#006633",
+                  color: "#fff",
+                  border: "none",
+                  borderRadius: 8,
+                  padding: 12,
+                  fontSize: 13,
+                  fontWeight: 800,
+                  cursor: loading ? "not-allowed" : "pointer",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: 8,
+                }}
+              >
+                <Key size={15} /> {loading ? "Saving..." : "Save & Continue"}
               </button>
             </form>
           )}

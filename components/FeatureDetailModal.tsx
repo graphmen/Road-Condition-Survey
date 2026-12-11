@@ -11,6 +11,7 @@ import {
   normalizePhotos,
   mergePhotoLists,
 } from "@/components/helpers";
+import { authFetch } from "@/lib/authClient";
 
 const EXCLUDED_KEYS = new Set([
   "_id",
@@ -52,6 +53,7 @@ const CORE_DISPLAYED_KEYS = new Set([
   "image_sadc_compliant",
   "sadc_compliant",
   "sign_sadc_compliant",
+  "gps_accuracy_m",
 ]);
 
 function formatKey(key: string): string {
@@ -142,7 +144,7 @@ export default function FeatureDetailModal({ record, onClose }: FeatureDetailMod
       return;
     }
     setLoadingPhotos(true);
-    fetch(`/api/roads?photoFor=${encodeURIComponent(id)}`)
+    authFetch(`/api/roads?photoFor=${encodeURIComponent(id)}`)
       .then((res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return res.json();
@@ -228,6 +230,15 @@ export default function FeatureDetailModal({ record, onClose }: FeatureDetailMod
                 <span className="detail-row-label">GPS</span>
                 <span className="detail-row-val" style={{ fontSize: 10 }}>
                   {record._geolocation[0].toFixed(5)}, {record._geolocation[1].toFixed(5)}
+                </span>
+              </div>
+            )}
+            {Number(record.gps_accuracy_m) > 0 && (
+              <div className="detail-row">
+                <span className="detail-row-label">GPS accuracy</span>
+                <span className="detail-row-val">
+                  ±{Number(record.gps_accuracy_m).toFixed(1)} m
+                  {["sealed", "gravel", "earth"].includes(record.asset_category) ? " (line average)" : ""}
                 </span>
               </div>
             )}

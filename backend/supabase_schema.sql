@@ -1,3 +1,7 @@
+-- Self-hosted Supabase installs PostGIS in the extensions schema.
+-- A missing schema in search_path is ignored, so this is safe on other servers too.
+SET search_path TO public, extensions;
+
 -- Enable PostGIS extension for spatial queries (LineString, Point, etc.)
 CREATE EXTENSION IF NOT EXISTS postgis;
 
@@ -51,6 +55,7 @@ RETURNS TRIGGER AS $$
 DECLARE
     lat DOUBLE PRECISION;
     lng DOUBLE PRECISION;
+    segment_json JSONB;
 BEGIN
     -- 1. Parse and update geom_point from gps_point string
     IF NEW.gps_point IS NOT NULL AND NEW.gps_point <> '' THEN
@@ -65,13 +70,26 @@ BEGIN
         NEW.geom_point := NULL;
     END IF;
 
-    -- 2. Parse and update geom_segment from segment_geojson
+    -- 2. Parse and update geom_segment from segment_geojson.
+    -- Cached rows store a GeoJSON Feature and coordinates with elevation.
+    -- The column is a 2D LineString, so unwrap the feature and drop the Z value.
     IF NEW.segment_geojson IS NOT NULL AND NEW.segment_geojson <> '' THEN
         BEGIN
-            NEW.geom_segment := ST_SetSRID(ST_GeomFromGeoJSON(NEW.segment_geojson), 4326);
+            segment_json := NEW.segment_geojson::jsonb;
+            IF segment_json->>'type' = 'Feature' THEN
+                segment_json := segment_json->'geometry';
+            END IF;
+            NEW.geom_segment := ST_Force2D(ST_SetSRID(ST_GeomFromGeoJSON(segment_json::text), 4326));
         EXCEPTION WHEN OTHERS THEN
             BEGIN
-                NEW.geom_segment := ST_SetSRID(ST_GeomFromGeoJSON(NEW.raw_data->'road_segment_geojson'), 4326);
+                segment_json := NEW.raw_data->'road_segment_geojson';
+                IF jsonb_typeof(segment_json) = 'string' THEN
+                    segment_json := (segment_json #>> '{}')::jsonb;
+                END IF;
+                IF segment_json->>'type' = 'Feature' THEN
+                    segment_json := segment_json->'geometry';
+                END IF;
+                NEW.geom_segment := ST_Force2D(ST_SetSRID(ST_GeomFromGeoJSON(segment_json::text), 4326));
             EXCEPTION WHEN OTHERS THEN
                 NEW.geom_segment := NULL;
             END;
@@ -925,6 +943,9 @@ SELECT survey_id, asset_category, road_name, section_name, surveyor_name, survey
 
 -- ---------------------------------------------------------
 -- RBAC, User Profiles, Soft Deletes & Audit Logs
+-- profiles, deletion_requests, and audit_logs are unused.
+-- App accounts live in app_users, app_deletion_requests, and app_audit_logs.
+-- These UUID tables are superseded. Do not drop or rename them.
 -- ---------------------------------------------------------
 
 DO $$
@@ -932,6 +953,8 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'user_role') THEN
         CREATE TYPE user_role AS ENUM (
             'master_admin',
+            'ict_admin',
+            'developer',
             'national_coordinator',
             'provincial_coordinator',
             'district_coordinator',
@@ -997,3 +1020,684 @@ CREATE INDEX IF NOT EXISTS idx_deletion_requests_status ON deletion_requests(sta
 CREATE INDEX IF NOT EXISTS idx_deletion_requests_approver ON deletion_requests(assigned_approver_role);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action);
 
+-- Same tables as backend/migrations/add_app_users.sql.
+-- anon and authenticated have no access. service_role bypasses row level security.
+
+CREATE TABLE IF NOT EXISTS app_users (
+  id TEXT PRIMARY KEY,
+  email TEXT NOT NULL,
+  username TEXT,
+  full_name TEXT NOT NULL,
+  phone_number TEXT,
+  role user_role NOT NULL,
+  province TEXT,
+  district TEXT,
+  created_by TEXT,
+  is_active BOOLEAN NOT NULL DEFAULT true,
+  must_change_password BOOLEAN NOT NULL DEFAULT false,
+  is_super_admin BOOLEAN NOT NULL DEFAULT false,
+  is_training_account BOOLEAN NOT NULL DEFAULT false,
+  password_hash TEXT,
+  last_login_at TIMESTAMPTZ,
+  sessions_revoked_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS app_users_email_lower_idx
+  ON app_users (lower(email));
+
+CREATE UNIQUE INDEX IF NOT EXISTS app_users_username_lower_idx
+  ON app_users (lower(username))
+  WHERE username IS NOT NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS app_users_one_super_admin
+  ON app_users (is_super_admin)
+  WHERE is_super_admin;
+
+CREATE OR REPLACE FUNCTION app_users_touch_updated_at()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = public
+AS $$
+BEGIN
+  NEW.updated_at = NOW();
+  RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE TRIGGER app_users_set_updated_at
+  BEFORE UPDATE ON app_users
+  FOR EACH ROW
+  EXECUTE FUNCTION app_users_touch_updated_at();
+
+CREATE TABLE IF NOT EXISTS app_deletion_requests (
+  id TEXT PRIMARY KEY,
+  survey_id TEXT NOT NULL,
+  table_name TEXT NOT NULL,
+  asset_category TEXT NOT NULL,
+  asset_name TEXT,
+  requested_by TEXT NOT NULL,
+  requested_by_name TEXT,
+  assigned_approver_role user_role NOT NULL,
+  assigned_approver_id TEXT,
+  province TEXT,
+  district TEXT,
+  reason TEXT,
+  status TEXT NOT NULL DEFAULT 'pending',
+  reviewed_by TEXT,
+  reviewed_by_name TEXT,
+  reviewed_at TIMESTAMPTZ,
+  review_notes TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_app_deletion_requests_status
+  ON app_deletion_requests (status);
+
+CREATE TABLE IF NOT EXISTS app_audit_logs (
+  id TEXT PRIMARY KEY,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  user_id TEXT,
+  user_email TEXT,
+  user_role TEXT,
+  action TEXT NOT NULL,
+  target_id TEXT,
+  target_table TEXT,
+  details JSONB,
+  ip TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_app_audit_logs_created_at
+  ON app_audit_logs (created_at DESC);
+
+ALTER TABLE app_users ENABLE ROW LEVEL SECURITY;
+ALTER TABLE app_deletion_requests ENABLE ROW LEVEL SECURITY;
+ALTER TABLE app_audit_logs ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE app_users FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE app_deletion_requests FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE app_audit_logs FROM PUBLIC, anon, authenticated;
+
+GRANT ALL ON TABLE app_users TO service_role;
+GRANT ALL ON TABLE app_deletion_requests TO service_role;
+GRANT ALL ON TABLE app_audit_logs TO service_role;
+
+-- GPS accuracy per record (mirrors backend/migrations/add_gps_accuracy.sql)
+DO $$
+DECLARE
+  t TEXT;
+BEGIN
+  FOREACH t IN ARRAY ARRAY[
+    'survey_sealed_roads', 'survey_gravel_roads', 'survey_earth_roads',
+    'survey_bridges', 'survey_footbridges', 'survey_rail_crossings', 'survey_tollgates',
+    'survey_laybys', 'survey_busstops', 'survey_junctions', 'survey_road_ruptures',
+    'survey_road_signs', 'survey_shelvets', 'survey_culverts', 'survey_piped_causeways',
+    'survey_drifts', 'survey_grids', 'survey_catchpits', 'survey_traffic_calming',
+    'survey_traffic_lights', 'survey_streetlights'
+  ]
+  LOOP
+    IF to_regclass('public.' || t) IS NULL THEN
+      CONTINUE;
+    END IF;
+
+    EXECUTE format('ALTER TABLE %I ADD COLUMN IF NOT EXISTS gps_accuracy_m DOUBLE PRECISION', t);
+
+    -- Roads: use the recorded line average
+    IF t IN ('survey_sealed_roads', 'survey_gravel_roads', 'survey_earth_roads') THEN
+      EXECUTE format(
+        'UPDATE %I SET gps_accuracy_m = segment_avg_accuracy
+           WHERE gps_accuracy_m IS NULL AND segment_avg_accuracy > 0', t);
+    END IF;
+
+    -- Everything else (and roads without a line average): 4th value of "lat lng alt acc"
+    EXECUTE format(
+      $q$UPDATE %I
+            SET gps_accuracy_m = split_part(regexp_replace(trim(gps_point), '\s+', ' ', 'g'), ' ', 4)::DOUBLE PRECISION
+          WHERE gps_accuracy_m IS NULL
+            AND gps_point ~ '^\s*\S+\s+\S+\s+\S+\s+[0-9]+(\.[0-9]+)?\s*$'$q$, t);
+  END LOOP;
+END $$;
+
+-- Direct collector write and photo ownership. Grants are in docker/supabase/zz-03-grants.sql.
+-- Direct collector write. Keep the category list in step with categoryToTable
+-- in app/api/roads/route.ts.
+
+CREATE OR REPLACE FUNCTION public.submit_survey(p_record jsonb)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $fn$
+DECLARE
+  claims jsonb;
+  sub text;
+  jwt_role text;
+  survey_key text;
+  category text;
+  target_table text;
+  existing_category text;
+  existing_user text;
+  cleaned jsonb;
+  raw jsonb;
+  photo text;
+  photos jsonb;
+  photo_count integer := 0;
+  photo_pattern text;
+  insert_cols text;
+  update_sets text;
+BEGIN
+  BEGIN
+    claims := current_setting('request.jwt.claims', true)::jsonb;
+  EXCEPTION WHEN OTHERS THEN
+    claims := NULL;
+  END;
+
+  sub := NULLIF(btrim(claims ->> 'sub'), '');
+  jwt_role := claims ->> 'role';
+  -- SECURITY DEFINER makes current_user the owner. The JWT role is the caller.
+  IF jwt_role IS DISTINCT FROM 'authenticated' OR sub IS NULL OR claims ->> 'scope' IS DISTINCT FROM 'collector_write' THEN
+    RAISE EXCEPTION 'Sign in again to send surveys.' USING ERRCODE = '42501';
+  END IF;
+
+  IF p_record IS NULL OR jsonb_typeof(p_record) <> 'object' THEN
+    RAISE EXCEPTION 'The survey could not be read.' USING ERRCODE = '22023';
+  END IF;
+
+  IF octet_length(p_record::text) > 1048576 THEN
+    RAISE EXCEPTION 'This survey is too large. Send photos separately.' USING ERRCODE = '22023';
+  END IF;
+
+  survey_key := p_record ->> 'survey_id';
+  IF survey_key IS NULL OR survey_key !~ '^[A-Za-z0-9_-]{1,100}$' THEN
+    RAISE EXCEPTION 'The survey id can only use letters, numbers, _ or -.' USING ERRCODE = '22023';
+  END IF;
+
+  category := p_record ->> 'asset_category';
+  target_table := CASE category
+    WHEN 'sealed' THEN 'survey_sealed_roads'
+    WHEN 'gravel' THEN 'survey_gravel_roads'
+    WHEN 'earth' THEN 'survey_earth_roads'
+    WHEN 'bridge' THEN 'survey_bridges'
+    WHEN 'footbridge' THEN 'survey_footbridges'
+    WHEN 'rail_crossing' THEN 'survey_rail_crossings'
+    WHEN 'tollgate' THEN 'survey_tollgates'
+    WHEN 'layby' THEN 'survey_laybys'
+    WHEN 'busstop' THEN 'survey_busstops'
+    WHEN 'junction' THEN 'survey_junctions'
+    WHEN 'road_rupture' THEN 'survey_road_ruptures'
+    WHEN 'sign' THEN 'survey_road_signs'
+    WHEN 'shelvet' THEN 'survey_shelvets'
+    WHEN 'culvert' THEN 'survey_culverts'
+    WHEN 'piped_causeway' THEN 'survey_piped_causeways'
+    WHEN 'drift' THEN 'survey_drifts'
+    WHEN 'grid' THEN 'survey_grids'
+    WHEN 'catchpit' THEN 'survey_catchpits'
+    WHEN 'traffic_calming' THEN 'survey_traffic_calming'
+    WHEN 'traffic_lights' THEN 'survey_traffic_lights'
+    WHEN 'streetlight' THEN 'survey_streetlights'
+    ELSE NULL
+  END;
+  IF target_table IS NULL THEN
+    RAISE EXCEPTION 'That survey category is not recognised.' USING ERRCODE = '22023';
+  END IF;
+
+  photo_pattern := '^surveys/' || survey_key || '/[0-9]+\.(jpg|png|webp)$';
+  photo := p_record ->> 'photo';
+  IF photo IS NOT NULL AND btrim(photo) <> '' THEN
+    IF photo !~ photo_pattern THEN
+      RAISE EXCEPTION 'A photo must be stored for this survey.' USING ERRCODE = '22023';
+    END IF;
+    photo_count := 1;
+  END IF;
+
+  photos := p_record -> 'photos';
+  IF photos IS NOT NULL AND jsonb_typeof(photos) <> 'null' THEN
+    IF jsonb_typeof(photos) <> 'array' THEN
+      RAISE EXCEPTION 'A photo must be stored for this survey.' USING ERRCODE = '22023';
+    END IF;
+    IF jsonb_array_length(photos) > 6 THEN
+      RAISE EXCEPTION 'A survey can have at most 6 photos.' USING ERRCODE = '22023';
+    END IF;
+    IF EXISTS (
+      SELECT 1 FROM jsonb_array_elements(photos) AS elem
+      WHERE jsonb_typeof(elem) <> 'string' OR (elem #>> '{}') !~ photo_pattern
+    ) THEN
+      RAISE EXCEPTION 'A photo must be stored for this survey.' USING ERRCODE = '22023';
+    END IF;
+    IF photo_count = 1 AND NOT EXISTS (
+      SELECT 1 FROM jsonb_array_elements_text(photos) AS item WHERE item = photo
+    ) THEN
+      photo_count := jsonb_array_length(photos) + 1;
+    ELSE
+      photo_count := GREATEST(photo_count, jsonb_array_length(photos));
+    END IF;
+    IF photo_count > 6 THEN
+      RAISE EXCEPTION 'A survey can have at most 6 photos.' USING ERRCODE = '22023';
+    END IF;
+  END IF;
+
+  SELECT road_surveys.asset_category, road_surveys.raw_data ->> 'user_id'
+    INTO existing_category, existing_user
+  FROM road_surveys
+  WHERE road_surveys.survey_id = survey_key
+  LIMIT 1;
+
+  IF FOUND THEN
+    IF existing_category IS DISTINCT FROM category THEN
+      RAISE EXCEPTION 'This survey was saved under another category.' USING ERRCODE = '22023';
+    END IF;
+    -- A row with no recorded collector came from the dashboard or an old import: hands off.
+    IF existing_user IS NULL OR btrim(existing_user) = '' OR existing_user IS DISTINCT FROM sub THEN
+      RAISE EXCEPTION 'This survey was recorded by another collector.' USING ERRCODE = '42501';
+    END IF;
+  END IF;
+
+  SELECT COALESCE(jsonb_object_agg(entry.key, entry.value), '{}'::jsonb)
+    INTO cleaned
+  FROM jsonb_each(p_record) AS entry
+  WHERE entry.key NOT IN ('created_at', 'updated_at', 'id')
+    AND entry.key NOT LIKE 'geom%';
+
+  raw := cleaned -> 'raw_data';
+  IF raw IS NULL OR jsonb_typeof(raw) = 'null' THEN
+    raw := '{}'::jsonb;
+  ELSIF jsonb_typeof(raw) = 'string' THEN
+    BEGIN
+      raw := (raw #>> '{}')::jsonb;
+    EXCEPTION WHEN OTHERS THEN
+      raw := '{}'::jsonb;
+    END;
+    IF raw IS NULL OR jsonb_typeof(raw) <> 'object' THEN
+      raw := '{}'::jsonb;
+    END IF;
+  ELSIF jsonb_typeof(raw) <> 'object' THEN
+    raw := '{}'::jsonb;
+  END IF;
+  raw := jsonb_set(raw, '{user_id}', to_jsonb(sub), true);
+  cleaned := jsonb_set(cleaned, '{raw_data}', raw, true);
+  cleaned := jsonb_set(cleaned, '{source}', to_jsonb('mobile_app'::text), true);
+  cleaned := jsonb_set(cleaned, '{survey_id}', to_jsonb(survey_key), true);
+  cleaned := jsonb_set(cleaned, '{asset_category}', to_jsonb(category), true);
+
+  SELECT string_agg(format('%I', column_name), ', ' ORDER BY ordinal_position)
+    INTO insert_cols
+  FROM information_schema.columns
+  WHERE table_schema = 'public'
+    AND table_name = target_table
+    AND is_generated = 'NEVER'
+    AND column_name NOT IN ('created_at', 'updated_at', 'id')
+    AND column_name NOT LIKE 'geom%'
+    AND cleaned ? column_name;
+
+  -- Only the fields that were sent, so a re-sync keeps edits made to other columns.
+  SELECT string_agg(format('%I = EXCLUDED.%I', column_name, column_name), ', ' ORDER BY ordinal_position)
+    INTO update_sets
+  FROM information_schema.columns
+  WHERE table_schema = 'public'
+    AND table_name = target_table
+    AND is_generated = 'NEVER'
+    AND column_name NOT IN ('survey_id', 'created_at', 'updated_at', 'id')
+    AND column_name NOT LIKE 'geom%'
+    AND cleaned ? column_name;
+
+  IF insert_cols IS NULL OR update_sets IS NULL THEN
+    RAISE EXCEPTION 'That survey category is not recognised.' USING ERRCODE = '22023';
+  END IF;
+
+  EXECUTE format(
+    'INSERT INTO public.%I (%s) SELECT %s FROM jsonb_populate_record(NULL::public.%I, $1) ON CONFLICT (survey_id) DO UPDATE SET %s',
+    target_table, insert_cols, insert_cols, target_table, update_sets
+  ) USING cleaned;
+
+  RETURN jsonb_build_object('success', true, 'id', survey_key);
+END;
+$fn$;
+
+REVOKE ALL ON FUNCTION public.submit_survey(jsonb) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.submit_survey(jsonb) TO authenticated, service_role;
+
+
+-- storage-api v1.33.5 writes JWT sub into storage.objects.owner_id (text).
+-- The uuid owner column is set only when sub is a UUID, so collector ids stay in owner_id.
+
+CREATE OR REPLACE FUNCTION public.can_write_survey(survey_id text)
+RETURNS boolean
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $fn$
+DECLARE
+  claims jsonb;
+  sub text;
+  existing_user text;
+BEGIN
+  BEGIN
+    claims := current_setting('request.jwt.claims', true)::jsonb;
+  EXCEPTION WHEN OTHERS THEN
+    RETURN false;
+  END;
+
+  sub := NULLIF(btrim(claims ->> 'sub'), '');
+  IF sub IS NULL OR claims ->> 'scope' IS DISTINCT FROM 'collector_write' THEN
+    RETURN false;
+  END IF;
+  IF survey_id IS NULL OR survey_id !~ '^[A-Za-z0-9_-]{1,100}$' THEN
+    RETURN false;
+  END IF;
+
+  SELECT road_surveys.raw_data ->> 'user_id'
+    INTO existing_user
+  FROM road_surveys
+  WHERE road_surveys.survey_id = can_write_survey.survey_id
+  LIMIT 1;
+
+  IF NOT FOUND THEN
+    RETURN true;
+  END IF;
+  RETURN existing_user = sub;
+END;
+$fn$;
+
+REVOKE ALL ON FUNCTION public.can_write_survey(text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.can_write_survey(text) TO authenticated, service_role;
+
+-- storage.objects is created by storage-api after the first database boot.
+DO $policies$
+BEGIN
+  IF to_regclass('storage.objects') IS NULL THEN
+    RETURN;
+  END IF;
+  EXECUTE 'DROP POLICY IF EXISTS survey_photos_insert ON storage.objects';
+  EXECUTE 'DROP POLICY IF EXISTS survey_photos_update ON storage.objects';
+  EXECUTE 'DROP POLICY IF EXISTS survey_photos_select ON storage.objects';
+  EXECUTE $sql$CREATE POLICY survey_photos_insert ON storage.objects
+    FOR INSERT TO authenticated
+    WITH CHECK (
+      bucket_id = 'survey-photos'
+      AND (current_setting('request.jwt.claims', true)::jsonb ->> 'scope') = 'collector_write'
+      AND name ~ '^surveys/[A-Za-z0-9_-]{1,100}/[0-9]+\.(jpg|png|webp)$'
+      AND public.can_write_survey(split_part(name, '/', 2))
+    )$sql$;
+  EXECUTE $sql$CREATE POLICY survey_photos_update ON storage.objects
+    FOR UPDATE TO authenticated
+    USING (
+      bucket_id = 'survey-photos'
+      AND (current_setting('request.jwt.claims', true)::jsonb ->> 'scope') = 'collector_write'
+      AND owner_id = (current_setting('request.jwt.claims', true)::jsonb ->> 'sub')
+    )
+    WITH CHECK (
+      bucket_id = 'survey-photos'
+      AND (current_setting('request.jwt.claims', true)::jsonb ->> 'scope') = 'collector_write'
+      AND name ~ '^surveys/[A-Za-z0-9_-]{1,100}/[0-9]+\.(jpg|png|webp)$'
+      AND public.can_write_survey(split_part(name, '/', 2))
+      AND owner_id = (current_setting('request.jwt.claims', true)::jsonb ->> 'sub')
+    )$sql$;
+  EXECUTE $sql$CREATE POLICY survey_photos_select ON storage.objects
+    FOR SELECT TO authenticated
+    USING (
+      bucket_id = 'survey-photos'
+      AND (current_setting('request.jwt.claims', true)::jsonb ->> 'scope') = 'collector_write'
+      AND owner_id = (current_setting('request.jwt.claims', true)::jsonb ->> 'sub')
+    )$sql$;
+END
+$policies$;
+
+-- Reference lists, road network, and documents. Applied by backend/migrations/add_reference_data.sql.
+-- Reference data the dashboard used to hard-code.
+-- anon and authenticated have no access. service_role bypasses row level security.
+-- GeoServer connects as postgres and can read ref_road_network.
+
+CREATE TABLE IF NOT EXISTS ref_provinces (
+  name TEXT PRIMARY KEY,
+  sort_order INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ref_districts (
+  province TEXT NOT NULL REFERENCES ref_provinces(name),
+  name TEXT NOT NULL,
+  PRIMARY KEY (province, name)
+);
+
+CREATE TABLE IF NOT EXISTS ref_places (
+  name TEXT PRIMARY KEY,
+  province TEXT NOT NULL,
+  district TEXT NOT NULL,
+  geom GEOMETRY(Point, 4326) NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_ref_places_geom ON ref_places USING GIST (geom);
+
+CREATE TABLE IF NOT EXISTS ref_highways (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  color TEXT NOT NULL,
+  km DOUBLE PRECISION NOT NULL,
+  geom GEOMETRY(LineString, 4326) NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_ref_highways_geom ON ref_highways USING GIST (geom);
+
+CREATE TABLE IF NOT EXISTS ref_categories (
+  key TEXT PRIMARY KEY,
+  table_name TEXT NOT NULL,
+  label TEXT NOT NULL,
+  condition_column TEXT,
+  name_column TEXT,
+  geometry_kind TEXT NOT NULL CHECK (geometry_kind IN ('point', 'line')),
+  sort_order INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ref_road_network (
+  id BIGSERIAL PRIMARY KEY,
+  feature_key TEXT NOT NULL UNIQUE,
+  name TEXT,
+  highway TEXT,
+  oneway TEXT,
+  geom GEOMETRY(LineString, 4326) NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_ref_road_network_geom ON ref_road_network USING GIST (geom);
+
+CREATE TABLE IF NOT EXISTS app_documents (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL CHECK (kind IN ('video', 'document')),
+  title TEXT NOT NULL,
+  description TEXT,
+  url TEXT,
+  category TEXT,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  details JSONB,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- Province and district on survey rows, filled when a GPS point arrives without them.
+DO $$
+DECLARE
+  survey_table text;
+BEGIN
+  FOREACH survey_table IN ARRAY ARRAY[
+    'survey_sealed_roads', 'survey_gravel_roads', 'survey_earth_roads',
+    'survey_bridges', 'survey_footbridges', 'survey_rail_crossings', 'survey_tollgates',
+    'survey_laybys', 'survey_busstops', 'survey_junctions', 'survey_road_ruptures',
+    'survey_road_signs', 'survey_shelvets', 'survey_culverts', 'survey_piped_causeways',
+    'survey_drifts', 'survey_grids', 'survey_catchpits', 'survey_traffic_calming',
+    'survey_traffic_lights', 'survey_streetlights'
+  ]
+  LOOP
+    IF to_regclass('public.' || survey_table) IS NULL THEN
+      CONTINUE;
+    END IF;
+    EXECUTE format('ALTER TABLE %I ADD COLUMN IF NOT EXISTS province TEXT', survey_table);
+    EXECUTE format('ALTER TABLE %I ADD COLUMN IF NOT EXISTS district TEXT', survey_table);
+  END LOOP;
+END $$;
+
+CREATE OR REPLACE FUNCTION fill_survey_location()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = public
+AS $$
+DECLARE
+  parts text[];
+  lat double precision;
+  lng double precision;
+  place_province text;
+  place_district text;
+BEGIN
+  IF COALESCE(NEW.province, '') <> '' AND COALESCE(NEW.district, '') <> '' THEN
+    RETURN NEW;
+  END IF;
+  IF NEW.gps_point IS NULL OR btrim(NEW.gps_point) = '' THEN
+    RETURN NEW;
+  END IF;
+  parts := regexp_split_to_array(btrim(NEW.gps_point), '\s+');
+  IF parts IS NULL OR array_length(parts, 1) < 2 THEN
+    RETURN NEW;
+  END IF;
+  BEGIN
+    lat := parts[1]::double precision;
+    lng := parts[2]::double precision;
+  EXCEPTION WHEN others THEN
+    RETURN NEW;
+  END;
+  IF lat IS NULL OR lng IS NULL THEN
+    RETURN NEW;
+  END IF;
+
+  SELECT p.province, p.district
+    INTO place_province, place_district
+  FROM ref_places p
+  ORDER BY p.geom::geography <-> ST_SetSRID(ST_MakePoint(lng, lat), 4326)::geography
+  LIMIT 1;
+
+  IF place_province IS NOT NULL THEN
+    IF COALESCE(NEW.province, '') = '' THEN
+      NEW.province := place_province;
+    END IF;
+    IF COALESCE(NEW.district, '') = '' THEN
+      NEW.district := place_district;
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+-- Nearest corridor within 500 km. The old TypeScript matcher always picked the nearest line and had no cutoff.
+CREATE OR REPLACE FUNCTION highway_for_point(p_lat double precision, p_lng double precision)
+RETURNS TABLE(id text, name text, distance_m double precision)
+LANGUAGE sql
+STABLE
+SET search_path = public
+AS $$
+  SELECT h.id, h.name,
+         ST_Distance(h.geom::geography, ST_SetSRID(ST_MakePoint(p_lng, p_lat), 4326)::geography) AS distance_m
+  FROM ref_highways h
+  WHERE ST_DWithin(
+    h.geom::geography,
+    ST_SetSRID(ST_MakePoint(p_lng, p_lat), 4326)::geography,
+    500000
+  )
+  ORDER BY h.geom::geography <-> ST_SetSRID(ST_MakePoint(p_lng, p_lat), 4326)::geography
+  LIMIT 1;
+$$;
+
+DO $$
+DECLARE
+  survey_table text;
+BEGIN
+  FOREACH survey_table IN ARRAY ARRAY[
+    'survey_sealed_roads', 'survey_gravel_roads', 'survey_earth_roads',
+    'survey_bridges', 'survey_footbridges', 'survey_rail_crossings', 'survey_tollgates',
+    'survey_laybys', 'survey_busstops', 'survey_junctions', 'survey_road_ruptures',
+    'survey_road_signs', 'survey_shelvets', 'survey_culverts', 'survey_piped_causeways',
+    'survey_drifts', 'survey_grids', 'survey_catchpits', 'survey_traffic_calming',
+    'survey_traffic_lights', 'survey_streetlights'
+  ]
+  LOOP
+    IF to_regclass('public.' || survey_table) IS NULL THEN
+      CONTINUE;
+    END IF;
+    EXECUTE format('DROP TRIGGER IF EXISTS fill_survey_location_trg ON %I', survey_table);
+    EXECUTE format(
+      'CREATE TRIGGER fill_survey_location_trg BEFORE INSERT OR UPDATE ON %I FOR EACH ROW EXECUTE FUNCTION fill_survey_location()',
+      survey_table
+    );
+  END LOOP;
+END $$;
+
+ALTER TABLE ref_provinces ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ref_districts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ref_places ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ref_highways ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ref_categories ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ref_road_network ENABLE ROW LEVEL SECURITY;
+ALTER TABLE app_documents ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE ref_provinces FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE ref_districts FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE ref_places FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE ref_highways FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE ref_categories FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE ref_road_network FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE app_documents FROM PUBLIC, anon, authenticated;
+
+GRANT ALL ON TABLE ref_provinces TO service_role;
+GRANT ALL ON TABLE ref_districts TO service_role;
+GRANT ALL ON TABLE ref_places TO service_role;
+GRANT ALL ON TABLE ref_highways TO service_role;
+GRANT ALL ON TABLE ref_categories TO service_role;
+GRANT ALL ON TABLE ref_road_network TO service_role;
+GRANT ALL ON TABLE app_documents TO service_role;
+GRANT USAGE, SELECT ON SEQUENCE ref_road_network_id_seq TO service_role;
+
+REVOKE ALL ON FUNCTION fill_survey_location() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION highway_for_point(double precision, double precision) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION highway_for_point(double precision, double precision) TO service_role;
+
+
+
+
+-- Same table and function as backend/migrations/add_login_throttle.sql.
+
+CREATE TABLE IF NOT EXISTS app_login_attempts (
+  attempt_key TEXT PRIMARY KEY,
+  failures INTEGER NOT NULL DEFAULT 0,
+  window_started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  locked_until TIMESTAMPTZ
+);
+
+-- 5 wrong passwords within 15 minutes lock the key for 15 minutes.
+-- Returns the lock end time, or NULL while the key is still allowed to try.
+CREATE OR REPLACE FUNCTION record_login_failure(p_key TEXT)
+RETURNS TIMESTAMPTZ
+LANGUAGE plpgsql
+SET search_path = public
+AS $$
+DECLARE
+  attempt app_login_attempts;
+BEGIN
+  INSERT INTO app_login_attempts AS a (attempt_key, failures, window_started_at)
+  VALUES (p_key, 1, NOW())
+  ON CONFLICT (attempt_key) DO UPDATE SET
+    failures = CASE WHEN a.window_started_at < NOW() - INTERVAL '15 minutes' THEN 1 ELSE a.failures + 1 END,
+    window_started_at = CASE WHEN a.window_started_at < NOW() - INTERVAL '15 minutes' THEN NOW() ELSE a.window_started_at END
+  RETURNING * INTO attempt;
+
+  IF attempt.failures >= 5 THEN
+    UPDATE app_login_attempts
+    SET failures = 0, window_started_at = NOW(), locked_until = NOW() + INTERVAL '15 minutes'
+    WHERE attempt_key = p_key
+    RETURNING locked_until INTO attempt.locked_until;
+    RETURN attempt.locked_until;
+  END IF;
+  RETURN NULL;
+END;
+$$;
+
+ALTER TABLE app_login_attempts ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE app_login_attempts FROM PUBLIC, anon, authenticated;
+GRANT ALL ON TABLE app_login_attempts TO service_role;
+REVOKE ALL ON FUNCTION record_login_failure(TEXT) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION record_login_failure(TEXT) TO service_role;

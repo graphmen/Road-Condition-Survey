@@ -1,0 +1,13 @@
+---
+description: Collector app syncs only through the dashboard API
+globs: mobile/**
+alwaysApply: false
+---
+
+# Collector
+
+Follow `.aiassistant/rules/project.md` and `.aiassistant/rules/api.md`.
+
+- Sync posts to the configured server `/api/roads`. Do not embed a Supabase URL or anon key.
+- The Vite dev proxy targets `http://127.0.0.1:3101`.
+- Keep collector UI changes inside `mobile/`.

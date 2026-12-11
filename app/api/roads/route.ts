@@ -1,7 +1,12 @@
 import { NextResponse } from "next/server";
-import roadsData from "@/public/roads-data.json";
 import { mergePhotoLists, normalizePhotos, slimRecordForList, getRecordStatus, getCategoryKey, getAssetName, getSadcValue } from "@/components/helpers";
-import { buildSyncRawData, limitSyncPhotos } from "@/lib/syncPayload";
+import { CONDITION_COLUMN_BY_CATEGORY, NAME_COLUMN_BY_CATEGORY } from "@/lib/categoryColumns";
+import { HIGHWAY_PATHS } from "@/lib/highwayPaths";
+import { accuracyFromGpsText, categoryToTable, classifyProvinceDistrict, inferAssetCategory, mapDraftToSupabaseTable, normaliseRecord } from "@/lib/surveyRow";
+import { authenticateRequest, authFailure, rejectWriter, unauthorized } from "@/lib/auth/requestAuth";
+import { databaseConfigured, supabaseUrl, supabaseWriteHeaders, supabaseRestHeaders } from "@/lib/supabaseServer";
+import { recordedByForSurvey } from "@/lib/surveyOwner";
+import { createSignedViewUrls, isStoragePhotoPath, photoStorageConfigured } from "@/lib/photoStorage";
 import fs from "fs";
 import path from "path";
 
@@ -9,47 +14,10 @@ export const dynamic = "force-dynamic";
 /** Allow enough time for parallel slim Supabase fetches on Vercel (Pro). */
 export const maxDuration = 60;
 
-// Corporate SSL inspection breaks Node's default CA trust for Supabase HTTPS.
-// Without this, /api/roads silently falls back to local cache and live point surveys vanish.
-if (process.env.NODE_TLS_REJECT_UNAUTHORIZED !== "0") {
-  process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
-}
-
-const OFFLINE_MODE = process.env.OFFLINE_MODE === "true"; // Defaults to false (online)
-const BACKEND_URL = process.env.BACKEND_URL || "http://localhost:8000";
-
-const HIGHWAYS: Record<string, [number, number][]> = {
-  "A1 Highway (Harare - Chirundu)": [
-    [-17.8292, 31.0522],  // Harare
-    [-17.3606, 30.2014],  // Chinhoyi
-    [-16.8833, 29.6167],  // Karoi
-    [-16.0392, 28.8475]   // Chirundu
-  ],
-  "A2 Highway (Harare - Nyamapanda)": [
-    [-17.8292, 31.0522],  // Harare
-    [-17.4333, 32.2167],  // Mutoko
-    [-16.9667, 32.8500]   // Nyamapanda
-  ],
-  "A3 Highway (Harare - Bulawayo)": [
-    [-17.8292, 31.0522],  // Harare
-    [-18.0833, 30.4500],  // Chegutu
-    [-18.9167, 29.8167],  // Kwekwe
-    [-19.4500, 29.8167],  // Gweru
-    [-20.1500, 28.5833]   // Bulawayo
-  ],
-  "A4 Highway (Harare - Masvingo - Beitbridge)": [
-    [-17.8292, 31.0522],  // Harare
-    [-19.0167, 30.8833],  // Chivhu
-    [-20.0833, 30.8333],  // Masvingo
-    [-22.2178, 30.0000]   // Beitbridge
-  ],
-  "A5 Highway (Harare - Mutare)": [
-    [-17.8292, 31.0522],  // Harare
-    [-18.1833, 31.5500],  // Marondera
-    [-18.5333, 32.1167],  // Rusape
-    [-18.9667, 32.6333]   // Mutare
-  ]
-};
+const OFFLINE_MODE = process.env["OFFLINE_MODE"] === "true";
+// Phones below Android 8 send their photos inline through this route, up to six of them.
+const MAX_FALLBACK_ROW_BYTES = 5 * 1024 * 1024;
+const ROADS_CACHE_PATH = path.resolve(process.cwd(), "data", "roads-cache.json");
 
 function pointToSegmentDistance(px: number, py: number, x1: number, y1: number, x2: number, y2: number): number {
   const dx = x2 - x1;
@@ -77,11 +45,11 @@ function pointToPathDistance(px: number, py: number, path: [number, number][]): 
 
 function classifyHighway(lat: number | null | undefined, lng: number | null | undefined): string {
   if (lat === null || lat === undefined || lng === null || lng === undefined || isNaN(lat) || isNaN(lng)) {
-    return "A4 Highway (Harare - Masvingo - Beitbridge)";
+    return "A4 Highway (Bulawayo - Beitbridge)";
   }
   let minDistance = Infinity;
-  let bestHighway = "A4 Highway (Harare - Masvingo - Beitbridge)";
-  for (const [name, path] of Object.entries(HIGHWAYS)) {
+  let bestHighway = "A4 Highway (Bulawayo - Beitbridge)";
+  for (const [name, path] of Object.entries(HIGHWAY_PATHS)) {
     const dist = pointToPathDistance(lat, lng, path);
     if (dist < minDistance) {
       minDistance = dist;
@@ -89,232 +57,6 @@ function classifyHighway(lat: number | null | undefined, lng: number | null | un
     }
   }
   return bestHighway;
-}
-
-interface ZimLocation {
-  name: string;
-  province: string;
-  district: string;
-  lat: number;
-  lng: number;
-}
-
-const ZIM_LOCATIONS: ZimLocation[] = [
-  { name: "Harare", province: "Harare", district: "Harare", lat: -17.8292, lng: 31.0522 },
-  { name: "Chinhoyi", province: "Mashonaland West", district: "Makonde", lat: -17.3606, lng: 30.2014 },
-  { name: "Karoi", province: "Mashonaland West", district: "Hurungwe", lat: -16.8833, lng: 29.6167 },
-  { name: "Chirundu", province: "Mashonaland West", district: "Hurungwe", lat: -16.0392, lng: 28.8475 },
-  { name: "Mutoko", province: "Mashonaland East", district: "Mutoko", lat: -17.4333, lng: 32.2167 },
-  { name: "Nyamapanda", province: "Mashonaland East", district: "Mudzi", lat: -16.9667, lng: 32.8500 },
-  { name: "Chegutu", province: "Mashonaland West", district: "Chegutu", lat: -18.0833, lng: 30.4500 },
-  { name: "Kadoma", province: "Mashonaland West", district: "Sanyati", lat: -18.3333, lng: 29.9167 },
-  { name: "Kwekwe", province: "Midlands", district: "Kwekwe", lat: -18.9167, lng: 29.8167 },
-  { name: "Gweru", province: "Midlands", district: "Gweru", lat: -19.4500, lng: 29.8167 },
-  { name: "Bulawayo", province: "Bulawayo", district: "Bulawayo", lat: -20.1500, lng: 28.5833 },
-  { name: "Chivhu", province: "Mashonaland East", district: "Chikomba", lat: -19.0167, lng: 30.8833 },
-  { name: "Mvuma", province: "Midlands", district: "Chirumhanzu", lat: -19.2792, lng: 30.2045 },
-  { name: "Masvingo", province: "Masvingo", district: "Masvingo", lat: -20.0833, lng: 30.8333 },
-  { name: "Beitbridge", province: "Matabeleland South", district: "Beitbridge", lat: -22.2178, lng: 30.0000 },
-  { name: "Marondera", province: "Mashonaland East", district: "Marondera", lat: -18.1833, lng: 31.5500 },
-  { name: "Rusape", province: "Mashonaland East", district: "Makoni", lat: -18.5333, lng: 32.1167 },
-  { name: "Mutare", province: "Manicaland", district: "Mutare", lat: -18.9667, lng: 32.6333 }
-];
-
-function classifyProvinceDistrict(lat: number | null | undefined, lng: number | null | undefined): { province: string; district: string } {
-  if (lat === null || lat === undefined || lng === null || lng === undefined || isNaN(lat) || isNaN(lng)) {
-    return { province: "Harare", district: "Harare" };
-  }
-  let minDistance = Infinity;
-  let bestLoc = ZIM_LOCATIONS[0];
-  for (const loc of ZIM_LOCATIONS) {
-    const dist = Math.sqrt((lat - loc.lat) ** 2 + (lng - loc.lng) ** 2);
-    if (dist < minDistance) {
-      minDistance = dist;
-      bestLoc = loc;
-    }
-  }
-  return { province: bestLoc.province, district: bestLoc.district };
-}
-
-/** Parse lat/lng from gps string, array, GeoJSON point, or WKT-ish forms. */
-function parseLatLng(value: unknown): [number, number] | null {
-  if (value == null) return null;
-
-  if (Array.isArray(value) && value.length >= 2) {
-    const a = Number(value[0]);
-    const b = Number(value[1]);
-    if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
-    // Prefer [lat, lng] when first value looks like Zimbabwe latitude
-    if (a >= -23 && a <= -15 && b >= 24 && b <= 34) return [a, b];
-    if (b >= -23 && b <= -15 && a >= 24 && a <= 34) return [b, a];
-    // Fallback: treat as [lat, lng]
-    return [a, b];
-  }
-
-  if (typeof value === "object") {
-    const obj = value as Record<string, unknown>;
-    if (obj.type === "Point" && Array.isArray(obj.coordinates) && obj.coordinates.length >= 2) {
-      const lng = Number(obj.coordinates[0]);
-      const lat = Number(obj.coordinates[1]);
-      if (Number.isFinite(lat) && Number.isFinite(lng)) return [lat, lng];
-    }
-    if (obj.lat != null && (obj.lng != null || obj.lon != null)) {
-      const lat = Number(obj.lat);
-      const lng = Number(obj.lng ?? obj.lon);
-      if (Number.isFinite(lat) && Number.isFinite(lng)) return [lat, lng];
-    }
-  }
-
-  if (typeof value === "string") {
-    const trimmed = value.trim();
-    if (!trimmed) return null;
-    // "lat lng ..." or "lat,lng"
-    const parts = trimmed.replace(/,/g, " ").split(/\s+/).filter(Boolean);
-    if (parts.length >= 2) {
-      const a = parseFloat(parts[0]);
-      const b = parseFloat(parts[1]);
-      if (Number.isFinite(a) && Number.isFinite(b)) {
-        if (a >= -23 && a <= -15 && b >= 24 && b <= 34) return [a, b];
-        if (b >= -23 && b <= -15 && a >= 24 && a <= 34) return [b, a];
-        return [a, b];
-      }
-    }
-  }
-
-  return null;
-}
-
-/** Midpoint of a LineString segment so road rows without gps_point still map. */
-function midpointFromSegment(geojsonVal: unknown): [number, number] | null {
-  try {
-    const geo = typeof geojsonVal === "string" ? JSON.parse(geojsonVal) : geojsonVal;
-    if (!geo || typeof geo !== "object") return null;
-    const coords =
-      (geo as any).type === "Feature"
-        ? (geo as any).geometry?.coordinates
-        : (geo as any).type === "LineString"
-          ? (geo as any).coordinates
-          : null;
-    if (!Array.isArray(coords) || coords.length === 0) return null;
-    const mid = coords[Math.floor(coords.length / 2)];
-    if (!Array.isArray(mid) || mid.length < 2) return null;
-    const lng = Number(mid[0]);
-    const lat = Number(mid[1]);
-    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
-    return [lat, lng];
-  } catch {
-    return null;
-  }
-}
-
-/** First valid lat/lng from Kobo trace strings (Chainage_km_003_trace, etc.). */
-function pointFromTrace(record: any): [number, number] | null {
-  const searchObjects = [record, record?.raw_data].filter(Boolean);
-  for (const obj of searchObjects) {
-    for (const key of Object.keys(obj)) {
-      const kl = key.toLowerCase();
-      if (!kl.endsWith("_trace") && !kl.includes("trace")) continue;
-      const traceStr = obj[key];
-      if (typeof traceStr !== "string" || !traceStr.trim()) continue;
-      for (const part of traceStr.split(";")) {
-        if (!part.trim()) continue;
-        const coords = part.trim().split(/\s+/);
-        if (coords.length < 2) continue;
-        const lat = parseFloat(coords[0]);
-        const lng = parseFloat(coords[1]);
-        if (Number.isFinite(lat) && Number.isFinite(lng) && !(Math.abs(lat) < 0.0001 && Math.abs(lng) < 0.0001)) {
-          return [lat, lng];
-        }
-      }
-    }
-  }
-  return null;
-}
-
-function normaliseRecord(record: any) {
-  const out: any = {};
-  for (const [k, v] of Object.entries(record)) {
-    out[k] = v;
-    if (k.includes("/") && !k.startsWith("_")) {
-      const short = k.split("/").pop()!;
-      if (!(short in out)) out[short] = v;
-    }
-  }
-
-  const raw = out.raw_data && typeof out.raw_data === "object" ? out.raw_data : null;
-  const geoCandidates = [
-    out._geolocation,
-    out.gps,
-    out.gps_point,
-    out.geom_point,
-    raw?._geolocation,
-    raw?.gps,
-    raw?.gps_point,
-  ];
-  let parsed: [number, number] | null = null;
-  for (const c of geoCandidates) {
-    parsed = parseLatLng(c);
-    if (parsed) break;
-  }
-  if (!parsed) {
-    parsed = midpointFromSegment(
-      out.road_segment_geojson || out.segment_geojson || raw?.road_segment_geojson || raw?.segment_geojson
-    );
-  }
-  if (!parsed) {
-    parsed = pointFromTrace(out) || (raw ? pointFromTrace(raw) : null);
-  }
-  // If gps_point is the known mobile batch duplicate, prefer trace when available
-  if (parsed && pointFromTrace(out)) {
-    const tracePt = pointFromTrace(out) || (raw ? pointFromTrace(raw) : null);
-    if (
-      tracePt &&
-      Math.abs(parsed[0] + 17.7635) < 0.0025 &&
-      Math.abs(parsed[1] - 31.0025) < 0.0025 &&
-      (Math.abs(tracePt[0] - parsed[0]) > 0.001 || Math.abs(tracePt[1] - parsed[1]) > 0.001)
-    ) {
-      parsed = tracePt;
-    }
-  }
-  if (parsed) {
-    out._geolocation = parsed;
-    if (!out.gps) out.gps = `${parsed[0]} ${parsed[1]}`;
-  }
-
-  if (!out.road_name && out.road) out.road_name = out.road;
-  if (!out.section_name && out.section) out.section_name = out.section;
-  if (!out.surveyor_name && out.surveyor) out.surveyor_name = out.surveyor;
-  if (!out.survey_date && out.date) out.survey_date = out.date;
-
-  // Infer asset_category for legacy Kobo / incomplete rows
-  if (!out.asset_category) {
-    out.asset_category = inferAssetCategory(out);
-  }
-
-  // Classify province and district if not already set
-  if (!out.province || !out.district) {
-    const geo = out._geolocation;
-    if (geo && geo.length >= 2 && geo[0] !== null && geo[0] !== undefined && geo[1] !== null && geo[1] !== undefined) {
-      const { province, district } = classifyProvinceDistrict(geo[0], geo[1]);
-      if (!out.province) out.province = province;
-      if (!out.district) out.district = district;
-    } else {
-      if (!out.province) out.province = "Harare";
-      if (!out.district) out.district = "Harare";
-    }
-  }
-
-  // Normalize multi-photo fields from every source (column, raw_data, legacy)
-  const allPhotos = normalizePhotos(out);
-  if (allPhotos.length > 0) {
-    out.photos = allPhotos;
-    out.photo = allPhotos[0];
-    out._allPhotos = allPhotos;
-  } else if (out.photo && (!out.photos || out.photos.length === 0)) {
-    out.photos = [out.photo];
-  }
-
-  return out;
 }
 
 function flattenAndNormaliseRecords(rawSubmissions: any[]): any[] {
@@ -388,7 +130,7 @@ function flattenAndNormaliseRecords(rawSubmissions: any[]): any[] {
           }
         }
         if (!flat.road_name) {
-          flat.road_name = "A4 Highway (Harare - Masvingo - Beitbridge)";
+          flat.road_name = "A4 Highway (Bulawayo - Beitbridge)";
         }
       }
 
@@ -496,11 +238,11 @@ function flattenAndNormaliseRecords(rawSubmissions: any[]): any[] {
 
 function getLocalCache() {
   try {
-    const cachePath = path.resolve(process.cwd(), "public", "roads-data.json");
+    const cachePath = ROADS_CACHE_PATH;
     if (fs.existsSync(cachePath)) {
       const fileContent = fs.readFileSync(cachePath, "utf-8");
       const json = JSON.parse(fileContent);
-      const records = flattenAndNormaliseRecords(json.records || []);
+      const records = flattenAndNormaliseRecords(json.records || []).map(slimRecordForList);
       return {
         count: records.length,
         records: records,
@@ -510,369 +252,35 @@ function getLocalCache() {
   } catch (e) {
     console.error("Error reading local cache dynamically:", e);
   }
-  // Fallback to static import if file read fails
-  const json = roadsData as any;
-  const records = flattenAndNormaliseRecords(json.records || []);
-  return {
-    count: records.length,
-    records: records,
-    fallback: true
-  };
+  return { count: 0, records: [], fallback: true };
 }
 
 function loadLocalFallback() {
   return getLocalCache();
 }
 
-/** Infer category from fields or legacy Kobo-style ids (..._rsign_0, ..._jxn_0, ...). */
-function inferAssetCategory(record: any): string {
-  if (record?.asset_category) return record.asset_category;
-  const id = String(record?._id || record?.id || "");
-  const idMatch = id.match(/_(rsign|jxn|bstop|bridge|culvet|culvert|gv|sr|sl|shelvet|fb|rail|toll|layby|drift|grid|tl|causeway)_/i);
-  if (idMatch) {
-    const map: Record<string, string> = {
-      rsign: "sign", jxn: "junction", bstop: "busstop", bridge: "bridge",
-      culvet: "culvert", culvert: "culvert", gv: "gravel", sr: "sealed",
-      sl: "streetlight", shelvet: "shelvet", fb: "footbridge", rail: "rail_crossing",
-      toll: "tollgate", layby: "layby", drift: "drift", grid: "grid",
-      tl: "traffic_lights", causeway: "piped_causeway",
-    };
-    if (map[idMatch[1].toLowerCase()]) return map[idMatch[1].toLowerCase()];
-  }
-  if (record.bridge || record.bridge_condition) return "bridge";
-  if (record.footbridge_name) return "footbridge";
-  if (record.rail_crossing_name) return "rail_crossing";
-  if (record.tollgate_name) return "tollgate";
-  if (record.layby_condition || record.layby_surface) return "layby";
-  if (record.busstop_type || record.bus_stop_present) return "busstop";
-  if (record.junction_type || record.junction_condition) return "junction";
-  if (record.rupture_kind || record.rupture_cause) return "road_rupture";
-  if (record.sign_type || record.sign_condition || record.sign_name) return "sign";
-  if (record.shelvets_type || record.shelvet_condition) return "shelvet";
-  if (record.culvet_class || record.culvet_serviceability) return "culvert";
-  if (record.causeway_name) return "piped_causeway";
-  if (record.drift_name || record.drift_condition) return "drift";
-  if (record.grid_name || record.grid_condition) return "grid";
-  if (record.catchpit_condition) return "catchpit";
-  if (record.traffic_calming_type || record.traffic_calming_condition) return "traffic_calming";
-  if (record.traffic_lights_location || record.traffic_lights_condition) return "traffic_lights";
-  if (record.streetlight_type || record.streetlight_condition || record.Status_001) return "streetlight";
-  if (record.gravel_road_name || record.gravel_condition) return "gravel";
-  if (record.earth_road_name || record.earth_road_condition) return "earth";
-  if (record.paved_road_name || record.paved_road_condition || record.road_segment_geojson) return "sealed";
-  return "unknown";
+function databaseNotConfigured() {
+  return NextResponse.json(
+    { error: "Survey database is not configured" },
+    { status: 503 }
+  );
 }
-
-const SUPABASE_URL = "https://kchmhpwmyubesocdssga.supabase.co";
-const SUPABASE_ANON_KEY = "sb_publishable_XVL14JBx0YdcbqXlUEsN7w_8xhPeA4W";
 const FIREBASE_PROJECT = "road-condition-survey";
 const FIREBASE_DB = "road-condition-survey";
 
-function buildPhotoPayload(draft: any): { photo: string | null; photos: string[]; raw_data: any } {
-  const photos = limitSyncPhotos(draft && typeof draft === "object" ? draft : {}, 4);
-  const raw_data =
-    draft && typeof draft === "object" ? buildSyncRawData(draft as Record<string, unknown>) : draft;
-  return {
-    photo: photos[0] || null,
-    photos,
-    raw_data,
-  };
+/**
+ * PostgREST rejects a row with an unknown column. Until add_gps_accuracy.sql has run on a
+ * database, retry the write without gps_accuracy_m so syncing keeps working.
+ */
+async function writeSurveyRow(url: string, init: RequestInit, row: Record<string, unknown>): Promise<Response> {
+  const res = await fetch(url, { ...init, body: JSON.stringify(row) });
+  if (res.ok || !("gps_accuracy_m" in row)) return res;
+  const errText = await res.clone().text().catch(() => "");
+  if (!errText.includes("gps_accuracy_m")) return res;
+  console.warn("gps_accuracy_m column missing; run backend/migrations/add_gps_accuracy.sql");
+  const { gps_accuracy_m: _omitted, ...withoutAccuracy } = row;
+  return fetch(url, { ...init, body: JSON.stringify(withoutAccuracy) });
 }
-
-const SUPABASE_WRITE_HEADERS: Record<string, string> = {
-  "Content-Type": "application/json",
-  "apikey": SUPABASE_ANON_KEY,
-  "Authorization": `Bearer ${SUPABASE_ANON_KEY}`,
-  "Prefer": "return=minimal,resolution=merge-duplicates",
-};
-
-const categoryToTable: Record<string, string> = {
-  sealed: "survey_sealed_roads",
-  gravel: "survey_gravel_roads",
-  earth: "survey_earth_roads",
-  bridge: "survey_bridges",
-  footbridge: "survey_footbridges",
-  rail_crossing: "survey_rail_crossings",
-  tollgate: "survey_tollgates",
-  layby: "survey_laybys",
-  busstop: "survey_busstops",
-  junction: "survey_junctions",
-  road_rupture: "survey_road_ruptures",
-  sign: "survey_road_signs",
-  shelvet: "survey_shelvets",
-  culvert: "survey_culverts",
-  piped_causeway: "survey_piped_causeways",
-  drift: "survey_drifts",
-  grid: "survey_grids",
-  catchpit: "survey_catchpits",
-  traffic_calming: "survey_traffic_calming",
-  traffic_lights: "survey_traffic_lights",
-  streetlight: "survey_streetlights"
-};
-
-const mapDraftToSupabaseTable = (draft: any, tableName: string) => {
-  const photoPayload = buildPhotoPayload(draft);
-  const row: any = {
-    survey_id:            draft.id || draft._id,
-    asset_category:       draft.asset_category || Object.keys(categoryToTable).find(k => categoryToTable[k] === tableName) || null,
-    road_name:            draft.road_name || null,
-    section_name:         draft.section_name || null,
-    surveyor_name:        draft.surveyor_name || null,
-    survey_date:          draft.survey_date || null,
-    gps_point:            draft.gps || draft.gps_point || null,
-    image_sadc_compliant: draft.image_SADC_compliant || draft.image_sadc_compliant || "yes",
-    photo:                photoPayload.photo,
-    photos:               photoPayload.photos.length > 0 ? photoPayload.photos : null,
-    raw_data:             photoPayload.raw_data,
-    source:               draft.source || "dashboard"
-  };
-
-  const isRoadTable = tableName === "survey_sealed_roads" || tableName === "survey_gravel_roads" || tableName === "survey_earth_roads";
-
-  if (isRoadTable) {
-    row.segment_geojson = draft.road_segment_geojson || null;
-    row.segment_length_m = draft.road_segment_length_m || null;
-    row.segment_point_count = draft.road_segment_point_count || null;
-    row.segment_avg_accuracy = draft.road_segment_avg_accuracy_m || null;
-    row.segment_start_time = draft.road_segment_start_time || null;
-    row.segment_end_time = draft.road_segment_end_time || null;
-  }
-
-  if (tableName === "survey_sealed_roads") {
-    row.road_condition = draft.paved_road_condition || null;
-    row.road_class = draft.paved_road_class || null;
-
-    row.paved_road_name = draft.paved_road_name || null;
-    row.paved_road_class = draft.paved_road_class || null;
-    row.paved_road_type = draft.paved_road_type || draft.Road_Type || null;
-    row.paved_road_condition = draft.paved_road_condition || null;
-    row.pothole_patches = draft.pothole_patches || null;
-    row.road_name_002 = draft.road_name_002 || draft.Road_Name_002 || null;
-    row.route_number_004 = draft.Route_number_004 || null;
-    row.road_class_002 = draft.Road_Class_002 || null;
-    row.road_type = draft.road_type || draft.Road_Type || null;
-    row.climate_region_001 = draft.climate_region_001 || draft.Climate_Region_001 || null;
-    row.terrain_type_002 = draft.terrain_type_002 || draft.Terrain_Type_002 || null;
-    row.datum_point_reference_description = draft.datum_point_reference_description || draft.Datum_point_reference_description || null;
-    row.authority_name_002 = draft.authority_name_002 || draft.Authority_Name_002 || null;
-    row.number_of_lanes_per_carriageway = draft.number_of_lanes_per_carriageway !== undefined ? Number(draft.number_of_lanes_per_carriageway) : (draft.Number_of_Lanes_per_carriageway !== undefined ? Number(draft.Number_of_Lanes_per_carriageway) : null);
-    row.road_length_km = draft.road_length_km !== undefined ? Number(draft.road_length_km) : (draft.Road_Length_km !== undefined ? Number(draft.Road_Length_km) : null);
-    row.chainage_from_km_002 = draft.chainage_from_km_002 !== undefined ? Number(draft.chainage_from_km_002) : (draft.Chainage_from_km_002 !== undefined ? Number(draft.Chainage_from_km_002) : null);
-    row.chainage_to_km_002 = draft.chainage_to_km_002 !== undefined ? Number(draft.chainage_to_km_002) : (draft.Chainage_to_km_002 !== undefined ? Number(draft.Chainage_to_km_002) : null);
-    row.segment_length_km_002 = draft.segment_length_km_002 !== undefined ? Number(draft.segment_length_km_002) : (draft.Segment_Length_Km_002 !== undefined ? Number(draft.Segment_Length_Km_002) : null);
-    row.road_width_m_002 = draft.road_width_m_002 !== undefined ? Number(draft.road_width_m_002) : (draft.Road_width_m_002 !== undefined ? Number(draft.Road_width_m_002) : null);
-    row.shoulder_width_m = draft.shoulder_width_m !== undefined ? Number(draft.shoulder_width_m) : (draft.Shoulder_Width_m !== undefined ? Number(draft.Shoulder_Width_m) : null);
-    row.drainage_type_002_001 = draft.drainage_type_002_001 || draft.Drainage_Type_002_001 || null;
-    row.servitude_vegetation_001 = draft.servitude_vegetation_001 || null;
-    row.narrow_cracks_degree = draft.narrow_cracks_degree || draft.Narrow_cracks_degree || null;
-    row.wide_cracks_degree = draft.wide_cracks_degree || draft.Wide_cracks_degree || null;
-    row.pothole_patches_degree = draft.pothole_patches_degree || draft.Pothole_patches_degree || null;
-    row.rutting_degree = draft.rutting_degree || draft.Rutting_degree || null;
-    row.edge_breaks_degree = draft.edge_breaks_degree || draft.Edge_breaks_Degree || null;
-    row.edge_drop_degree = draft.edge_drop_degree || draft.Edge_Drop_Degree || null;
-    row.drainage_001 = draft.drainage_001 || draft.Drainage_001 || null;
-    row.ravelling_degree = draft.ravelling_degree || draft.Ravelling_Degree || null;
-    row.riding_quality_degree_001 = draft.riding_quality_degree_001 || draft.Riding_quality_degree_001 || null;
-    row.road_markings = draft.road_markings || draft.Road_markings || null;
-    row.road_studs = draft.road_studs || draft.Road_studs || null;
-    row.passability_002 = draft.passability_002 || draft.Passability_002 || null;
-    row.grid = draft.grid || draft.Grid || null;
-    row.year_constructed_to_sealed_standard = draft.year_constructed_to_sealed_standard !== undefined ? Number(draft.year_constructed_to_sealed_standard) : (draft.Year_constructed_to_sealed_standard !== undefined ? Number(draft.Year_constructed_to_sealed_standard) : null);
-    row.last_surface_year = draft.last_surface_year !== undefined ? Number(draft.last_surface_year) : (draft.Last_surface_year !== undefined ? Number(draft.Last_surface_year) : null);
-    row.surface_type = draft.surface_type || draft.Surface_type || null;
-    row.pothole_density = draft.pothole_density || draft.Pothole_density || null;
-    row.cycle_track = draft.cycle_track || draft.Cycle_track || null;
-    row.survey_side = draft.survey_side || draft.Survey_side || null;
-    row.survey_direction = draft.survey_direction || draft.Survey_direction || null;
-    row.drainage_lining = draft.drainage_lining || draft.Drainage_lining || null;
-    row.road_markings_visible = draft.road_markings_visible || draft.Road_markings_visible || null;
-    row.median_type = draft.median_type || draft.Median_type || null;
-    row.carriage1_narrow_cracks = draft.carriage1_narrow_cracks || draft.Carriage1_Narrow_cracks || null;
-    row.carriage1_wide_cracks = draft.carriage1_wide_cracks || draft.Carriage1_Wide_cracks || null;
-    row.carriage1_pothole_patches = draft.carriage1_pothole_patches || draft.Carriage1_Pothole_patches || null;
-    row.carriage1_rutting = draft.carriage1_rutting || draft.Carriage1_Rutting || null;
-    row.carriage1_edge_breaks = draft.carriage1_edge_breaks || draft.Carriage1_Edge_breaks || null;
-    row.carriage1_edge_drop = draft.carriage1_edge_drop || draft.Carriage1_Edge_drop || null;
-    row.carriage1_ravelling = draft.carriage1_ravelling || draft.Carriage1_Ravelling || null;
-    row.carriage1_riding_quality = draft.carriage1_riding_quality || draft.Carriage1_Riding_quality || null;
-    row.carriage2_narrow_cracks = draft.carriage2_narrow_cracks || draft.Carriage2_Narrow_cracks || null;
-    row.carriage2_wide_cracks = draft.carriage2_wide_cracks || draft.Carriage2_Wide_cracks || null;
-    row.carriage2_pothole_patches = draft.carriage2_pothole_patches || draft.Carriage2_Pothole_patches || null;
-    row.carriage2_rutting = draft.carriage2_rutting || draft.Carriage2_Rutting || null;
-    row.carriage2_edge_breaks = draft.carriage2_edge_breaks || draft.Carriage2_Edge_breaks || null;
-    row.carriage2_edge_drop = draft.carriage2_edge_drop || draft.Carriage2_Edge_drop || null;
-    row.carriage2_ravelling = draft.carriage2_ravelling || draft.Carriage2_Ravelling || null;
-    row.carriage2_riding_quality = draft.carriage2_riding_quality || draft.Carriage2_Riding_quality || null;
-    if (draft.chainage_from_km !== undefined) row.chainage_from_km_002 = Number(draft.chainage_from_km);
-    if (draft.chainage_to_km !== undefined) row.chainage_to_km_002 = Number(draft.chainage_to_km);
-  } else if (tableName === "survey_gravel_roads") {
-    row.road_condition = draft.gravel_condition || null;
-    row.road_class = draft.gravel_road_class || null;
-
-    row.gravel_road_name = draft.gravel_road_name || null;
-    row.gravel_road_class = draft.gravel_road_class || null;
-    row.gravel_thickness = draft.gravel_thickness || draft.Gravel_Thickness_mm || null;
-    row.gravel_condition = draft.gravel_condition || null;
-    row.drainage_condition = draft.drainage_condition || draft.Drainage_condition || null;
-    row.road_name_gravel = draft.gravel_road_name || draft.Road_Name || null;
-    row.route_number = draft.route_number || draft.Route_Number || null;
-    row.road_length = draft.road_length !== undefined ? Number(draft.road_length) : (draft.Road_Length !== undefined ? Number(draft.Road_Length) : null);
-    row.datum_point_description = draft.datum_point_description || draft.Datum_point_description || null;
-    row.road_class_raw = draft.road_class_raw || draft.Road_Class || null;
-    row.authority_name = draft.authority_name || draft.Authority_Name || null;
-    row.servitude_vegetation = draft.servitude_vegetation || null;
-    row.climate_region = draft.climate_region || draft.Climate_Region || null;
-    row.terrain_type = draft.terrain_type || draft.Terrain_Type || null;
-    row.chainage_from_km = draft.chainage_from_km !== undefined ? Number(draft.chainage_from_km) : (draft.Chainage_From_km !== undefined ? Number(draft.Chainage_From_km) : null);
-    row.chainage_to_km = draft.chainage_to_km !== undefined ? Number(draft.chainage_to_km) : (draft.Chainage_To_km !== undefined ? Number(draft.Chainage_To_km) : null);
-    row.segment_length_km = draft.segment_length_km !== undefined ? Number(draft.segment_length_km) : (draft.Segment_Length_km !== undefined ? Number(draft.Segment_Length_km) : null);
-    row.road_width_m = draft.road_width_m !== undefined ? Number(draft.road_width_m) : (draft.Road_Width_m !== undefined ? Number(draft.Road_Width_m) : null);
-    row.drainage_type = draft.drainage_type || draft.Drainage_Type || null;
-    row.cross_section = draft.cross_section || draft.Cross_section || null;
-    row.gravel_thickness_mm = draft.gravel_thickness_mm || draft.Gravel_Thickness_mm || null;
-    row.corrugations = draft.corrugations || draft.Corrugations || null;
-    row.riding_quality_degree = draft.riding_quality_degree || draft.Riding_Quality_degree || null;
-    row.potholes_degree = draft.potholes_degree || draft.Potholes_Degree || null;
-    row.passability = draft.passability || draft.Passability || null;
-    row.year_of_construction = draft.year_of_construction !== undefined ? Number(draft.year_of_construction) : (draft.Year_of_Counstruction !== undefined ? Number(draft.Year_of_Counstruction) : null);
-    row.age_in_years = draft.age_in_years !== undefined ? Number(draft.age_in_years) : (draft.Age_in_Years !== undefined ? Number(draft.Age_in_Years) : null);
-    row.last_year_of_re_gravelling = draft.last_year_of_re_gravelling !== undefined ? Number(draft.last_year_of_re_gravelling) : (draft.Last_year_of_re_gravelling !== undefined ? Number(draft.Last_year_of_re_gravelling) : null);
-    row.drainage_condition_raw = draft.drainage_condition_raw || draft.Drainage_condition || null;
-    row.gravel_corrugations_severity = draft.gravel_corrugations_severity || null;
-    row.gravel_cross_section_severity = draft.gravel_cross_section_severity || null;
-    row.gravel_drainage_severity = draft.gravel_drainage_severity || null;
-    row.gravel_potholes_severity = draft.gravel_potholes_severity || null;
-    row.gravel_riding_severity = draft.gravel_riding_severity || null;
-  } else if (tableName === "survey_earth_roads") {
-    row.road_condition = draft.earth_road_condition || null;
-    row.road_class = draft.earth_road_class || null;
-
-    row.earth_road_name = draft.earth_road_name || null;
-    row.earth_road_class = draft.earth_road_class || null;
-    row.earth_road_width = draft.earth_road_width !== undefined ? Number(draft.earth_road_width) : null;
-    row.earth_road_length = draft.earth_road_length !== undefined ? Number(draft.earth_road_length) : null;
-    row.earth_road_condition = draft.earth_road_condition || null;
-    row.earth_road_passability = draft.earth_road_passability || null;
-    row.earth_drainage_type = draft.earth_drainage_type || null;
-    row.earth_drainage_condition = draft.earth_drainage_condition || null;
-    row.earth_terrain = draft.earth_terrain || null;
-    row.earth_climate = draft.earth_climate || null;
-    row.earth_authority = draft.earth_authority || null;
-    row.earth_year_constructed = draft.earth_year_constructed !== undefined ? Number(draft.earth_year_constructed) : null;
-    if (draft.chainage_from_km !== undefined) row.chainage_from_km = Number(draft.chainage_from_km);
-    if (draft.chainage_to_km !== undefined) row.chainage_to_km = Number(draft.chainage_to_km);
-  } else if (tableName === "survey_bridges") {
-    row.bridge = draft.bridge || null;
-    row.bridge_crossing = draft.bridge_crossing || null;
-    row.bridge_type = draft.bridge_type || null;
-    row.bridge_bearing = draft.bridge_bearing || null;
-    row.bridge_joints = draft.bridge_joints || null;
-    row.bearings_state = draft.bearings_state || null;
-    row.parapet = draft.parapet || null;
-    row.chemical_effect = draft.chemical_effect || null;
-    row.vegetation_growth = draft.vegetation_growth || null;
-    row.drainage = draft.drainage || null;
-    row.bridge_condition = draft.bridge_condition || null;
-  } else if (tableName === "survey_footbridges") {
-    row.footbridge_name = draft.footbridge_name || null;
-    row.footbridge_type = draft.footbridge_type || null;
-    row.footbridge_condition = draft.footbridge_condition || null;
-    row.footbridge_width = draft.footbridge_width !== undefined ? Number(draft.footbridge_width) : null;
-    row.footbridge_span = draft.footbridge_span !== undefined ? Number(draft.footbridge_span) : null;
-    row.footbridge_material = draft.footbridge_material || null;
-    row.footbridge_crossing = draft.footbridge_crossing || null;
-  } else if (tableName === "survey_rail_crossings") {
-    row.rail_crossing_name = draft.rail_crossing_name || null;
-    row.rail_crossing_type = draft.rail_crossing_type || null;
-    row.rail_crossing_condition = draft.rail_crossing_condition || null;
-    row.rail_crossing_control = draft.rail_crossing_control || null;
-    row.rail_crossing_road_class = draft.rail_crossing_road_class || null;
-  } else if (tableName === "survey_tollgates") {
-    row.tollgate_name = draft.tollgate_name || null;
-    row.tollgate_type = draft.tollgate_type || null;
-    row.tollgate_condition = draft.tollgate_condition || null;
-    row.tollgate_lanes = draft.tollgate_lanes !== undefined ? Number(draft.tollgate_lanes) : null;
-    row.tollgate_operational = draft.tollgate_operational || null;
-  } else if (tableName === "survey_laybys") {
-    row.layby_condition = draft.layby_condition || null;
-    row.layby_surface = draft.layby_surface || null;
-    row.layby_length = draft.layby_length !== undefined ? Number(draft.layby_length) : null;
-    row.layby_drainage = draft.layby_drainage || null;
-  } else if (tableName === "survey_busstops") {
-    row.busstop_type = draft.busstop_type || null;
-    row.busstop_condition = draft.busstop_condition || null;
-    row.busstop_shelter = draft.busstop_shelter || null;
-    row.busstop_drainage = draft.busstop_drainage || null;
-  } else if (tableName === "survey_junctions") {
-    row.junction_type = draft.junction_type || null;
-    row.junction_condition = draft.junction_condition || null;
-    row.junction_control = draft.junction_control || null;
-    row.junction_road_markings = draft.junction_road_markings || null;
-    row.junction_signage = draft.junction_signage || null;
-    row.junction_has_filter_lanes = draft.junction_has_filter_lanes || "no";
-    row.junction_filter_lanes = Array.isArray(draft.junction_filter_lanes) ? draft.junction_filter_lanes : [];
-  } else if (tableName === "survey_road_ruptures") {
-    row.rupture_kind = draft.rupture_kind || null;
-    row.rupture_cause = draft.rupture_cause || null;
-    row.rupture_detour = draft.rupture_detour || null;
-    row.rupture_condition = draft.rupture_condition || null;
-    row.road_condition = draft.rupture_kind === "under_construction"
-      ? "under_construction"
-      : (draft.rupture_condition || "poor");
-  } else if (tableName === "survey_road_signs") {
-    row.sign_name = draft.sign_name || null;
-    row.sign_type = draft.sign_type || null;
-    row.sign_condition = draft.sign_condition || null;
-    row.sign_sadc_compliant = draft.sign_sadc_compliant || draft.sadc_compliant || null;
-    row.sign_visibility = draft.sign_visibility || null;
-  } else if (tableName === "survey_shelvets") {
-    row.shelvets_type = draft.shelvets_type || null;
-    row.shelvet_condition = draft.shelvet_condition || null;
-  } else if (tableName === "survey_culverts") {
-    row.culvet_class = draft.culvet_class || null;
-    row.culvet_type = draft.culvet_type || null;
-    row.culvet_serviceability = draft.culvet_serviceability || null;
-  } else if (tableName === "survey_piped_causeways") {
-    row.causeway_name = draft.causeway_name || null;
-    row.causeway_condition = draft.causeway_condition || null;
-    row.causeway_pipe_material = draft.causeway_pipe_material || null;
-    row.causeway_pipe_diameter = draft.causeway_pipe_diameter || null;
-    row.causeway_drainage = draft.causeway_drainage || null;
-    row.causeway_serviceability = draft.causeway_serviceability || null;
-  } else if (tableName === "survey_drifts") {
-    row.drift_name = draft.drift_name || null;
-    row.drift_condition = draft.drift_condition || null;
-    row.drift_surface = draft.drift_surface || null;
-    row.drift_passability = draft.drift_passability || null;
-    row.drift_width = draft.drift_width !== undefined ? Number(draft.drift_width) : null;
-  } else if (tableName === "survey_grids") {
-    row.grid_name = draft.grid_name || null;
-    row.grid_condition = draft.grid_condition || null;
-    row.grid_material = draft.grid_material || null;
-    row.grid_operational = draft.grid_operational || null;
-  } else if (tableName === "survey_traffic_lights") {
-    row.traffic_lights_location = draft.traffic_lights_location || null;
-    row.traffic_lights_condition = draft.traffic_lights_condition || null;
-    row.traffic_lights_operational = draft.traffic_lights_operational || null;
-    row.traffic_lights_type = draft.traffic_lights_type || null;
-    row.traffic_lights_phases = draft.traffic_lights_phases !== undefined ? Number(draft.traffic_lights_phases) : null;
-  } else if (tableName === "survey_catchpits") {
-    row.catchpit_condition = draft.catchpit_condition || null;
-    row.road_condition = draft.catchpit_condition || null;
-  } else if (tableName === "survey_traffic_calming") {
-    row.traffic_calming_type = draft.traffic_calming_type || null;
-    row.traffic_calming_condition = draft.traffic_calming_condition || null;
-    row.road_condition = draft.traffic_calming_condition || null;
-  } else if (tableName === "survey_streetlights") {
-    row.streetlight_type = draft.streetlight_type || null;
-    row.streetlight_condition = draft.streetlight_condition || null;
-    row.streetlight_power_source = draft.streetlight_power_source || null;
-    row.streetlight_operational = draft.streetlight_operational || null;
-    row.streetlight_count = draft.streetlight_count !== undefined ? Number(draft.streetlight_count) : null;
-  }
-
-  return row;
-};
 
 // --- Server-side in-memory cache (survives Next.js hot-reload in dev) ---
 let _cachedRecords: any[] | null = null;
@@ -886,14 +294,15 @@ function invalidateServerCache() {
   _categoryCountsCache = null;
 }
 
-/** Persist merged records to roads-data.json — slim blobs; has_photo flags for gallery. */
+/** Persist merged records to data/roads-cache.json. The file is not served publicly. */
 function writeLocalCache(records: any[]): void {
   try {
-    const cachePath = path.resolve(process.cwd(), "public", "roads-data.json");
+    const cachePath = ROADS_CACHE_PATH;
     const slim = records.map((r: any) => slimRecordForList(r));
     const payload = { count: slim.length, records: slim, source: "merged" };
+    fs.mkdirSync(path.dirname(cachePath), { recursive: true });
     fs.writeFileSync(cachePath, JSON.stringify(payload, null, 0), "utf-8");
-    console.log(`Local cache updated: ${slim.length} records written to roads-data.json`);
+    console.log(`Local cache updated: ${slim.length} records written to data/roads-cache.json`);
   } catch (e: any) {
     console.error("Failed to write local cache:", e.message);
   }
@@ -903,10 +312,8 @@ function writeLocalCache(records: any[]): void {
 const VIEW_COLUMNS = [
   "survey_id", "asset_category", "road_name", "section_name",
   "surveyor_name", "survey_date", "gps_point", "road_condition", "road_class",
-  "raw_data",
-  "segment_geojson",
   "segment_length_m", "segment_point_count", "segment_avg_accuracy",
-  "segment_start_time", "segment_end_time", "photo", "photos", "created_at", "source"
+  "segment_start_time", "segment_end_time", "created_at", "source"
 ].join(",");
 
 // Columns present on EVERY category table (roads + points)
@@ -982,17 +389,12 @@ async function fetchTable(
     `${TABLE_COMMON_FALLBACK_COLUMNS}${roadExtras}`.replace(/\s+/g, ""),
   ]));
 
-  const headers: Record<string, string> = {
-    "apikey": SUPABASE_ANON_KEY,
-    "Authorization": `Bearer ${SUPABASE_ANON_KEY}`,
-    "Prefer": "count=none",
-    "Range": "0-9999",
-  };
+  const headers = restHeaders({ Prefer: "count=none", Range: "0-9999" });
 
   for (const cleanCols of attempts) {
     try {
       const res = await fetch(
-        `${SUPABASE_URL}/rest/v1/${tableName}?select=${cleanCols}&order=created_at.desc`,
+        `${supabaseUrl()}/rest/v1/${tableName}?select=${cleanCols}&order=created_at.desc`,
         { headers, cache: "no-store", signal }
       );
       if (!res.ok) {
@@ -1010,41 +412,6 @@ async function fetchTable(
 }
 
 
-/** Fetch segment GeoJSON for road tables separately (large data - separate request to avoid size limits). */
-async function fetchRoadSegments(signal: AbortSignal): Promise<Record<string, string>> {
-  const roadTables = ["survey_sealed_roads", "survey_gravel_roads", "survey_earth_roads"];
-  const headers: Record<string, string> = {
-    "apikey": SUPABASE_ANON_KEY,
-    "Authorization": `Bearer ${SUPABASE_ANON_KEY}`,
-    "Prefer": "count=none",
-    "Range": "0-9999",
-  };
-  const segMap: Record<string, string> = {};
-  for (const table of roadTables) {
-    try {
-      const res = await fetch(
-        `${SUPABASE_URL}/rest/v1/${table}?select=survey_id,segment_geojson&order=created_at.desc`,
-        { headers, cache: "no-store", signal }
-      );
-      if (!res.ok) {
-        console.warn(`fetchRoadSegments ${table} failed: ${res.status}`);
-        continue;
-      }
-      const rows: any[] = await res.json();
-      let count = 0;
-      for (const row of rows) {
-        if (row.survey_id && row.segment_geojson) {
-          const sid = String(row.survey_id).trim(); segMap[sid] = row.segment_geojson;
-          count++;
-        }
-      }
-      console.log(`  ${table} segments: ${count} loaded`);
-    } catch (e: any) {
-      console.warn(`fetchRoadSegments ${table} error:`, e?.message || e);
-    }
-  }
-  return segMap;
-}
 /** Fetch all category tables in parallel - reliable source for point + linear assets. */
 async function fetchAllCategoryTables(signal: AbortSignal): Promise<any[]> {
   const entries = Object.entries(categoryToTable);
@@ -1052,60 +419,17 @@ async function fetchAllCategoryTables(signal: AbortSignal): Promise<any[]> {
     entries.map(async ([cat, table]) => {
       const roadExtras = ROAD_TABLES.has(table) ? `,${ROAD_EXTRA_COLUMNS}` : "";
       const categoryExtra = CATEGORY_EXTRA[cat] ? `,${CATEGORY_EXTRA[cat]}` : "";
-      // Slim list columns — no raw_data/photos (UI lazy-loads images via ?photoFor=)
-      const cols = `${TABLE_LIST_COLUMNS}${roadExtras}${categoryExtra}`;
+      // Slim list columns — no raw_data/photos (UI lazy-loads images via ?photoFor=).
+      // gps_accuracy_m stays out of TABLE_LIST_COLUMNS so the fallback works before the migration.
+      const cols = `${TABLE_LIST_COLUMNS},gps_accuracy_m,province,district${roadExtras}${categoryExtra}`;
       const rows = await fetchTable(table, cols, signal, TABLE_LIST_FALLBACK_COLUMNS);
       console.log(`  ${table}: ${rows.length} rows`);
       return rows.map((row) => rowToRecord(row, row.asset_category || cat));
     })
   );
   const allRecords = results.flat();
-
-  // Merge segment GeoJSON for road tables separately (avoids statement timeouts from huge payloads)
-  try {
-    const segMap = await fetchRoadSegments(signal);
-    const segCount = Object.keys(segMap).length;
-    if (segCount > 0) {
-      let mergedSegs = 0;
-      for (const r of allRecords) {
-        const id = String(r.id || r._id || r.survey_id || "").trim();
-        if (id && segMap[id]) {
-          r.road_segment_geojson = segMap[id];
-          mergedSegs++;
-        }
-      }
-      console.log(`Merged ${mergedSegs} linear road segments into records`);
-    }
-  } catch (e: any) {
-    console.warn("fetchRoadSegments failed:", e?.message || e);
-  }
-
   return allRecords;
 }
-
-const CONDITION_COLUMN_BY_CATEGORY: Record<string, string> = {
-  sealed: "paved_road_condition",
-  gravel: "gravel_condition",
-  earth: "earth_road_condition",
-  bridge: "bridge_condition",
-  footbridge: "footbridge_condition",
-  rail_crossing: "rail_crossing_condition",
-  tollgate: "tollgate_condition",
-  layby: "layby_condition",
-  busstop: "busstop_condition",
-  junction: "junction_condition",
-  road_rupture: "rupture_condition",
-  sign: "sign_condition",
-  shelvet: "shelvet_condition",
-  culvert: "culvet_serviceability",
-  piped_causeway: "causeway_condition",
-  drift: "drift_condition",
-  grid: "grid_condition",
-  catchpit: "catchpit_condition",
-  traffic_calming: "traffic_calming_condition",
-  traffic_lights: "traffic_lights_condition",
-  streetlight: "streetlight_condition",
-};
 
 const CONDITION_FILTER_VALUES: Record<string, string[]> = {
   good: ["good", "excellent", "working", "active", "operational", "undamaged"],
@@ -1115,27 +439,6 @@ const CONDITION_FILTER_VALUES: Record<string, string[]> = {
   under_construction: ["under_construction", "under construction", "rehabilitation"],
 };
 
-const NAME_COLUMN_BY_CATEGORY: Record<string, string> = {
-  sealed: "paved_road_name",
-  gravel: "gravel_road_name",
-  earth: "earth_road_name",
-  bridge: "bridge",
-  footbridge: "footbridge_name",
-  rail_crossing: "rail_crossing_name",
-  tollgate: "tollgate_name",
-  busstop: "busstop_type",
-  junction: "junction_type",
-  road_rupture: "rupture_kind",
-  sign: "sign_name",
-  shelvet: "shelvets_type",
-  piped_causeway: "causeway_name",
-  drift: "drift_name",
-  grid: "grid_name",
-  traffic_calming: "traffic_calming_type",
-  traffic_lights: "traffic_lights_location",
-  streetlight: "streetlight_type",
-};
-
 const COUNTS_TTL_MS = 30_000;
 
 function escapePostgrestFilter(value: string): string {
@@ -1143,11 +446,7 @@ function escapePostgrestFilter(value: string): string {
 }
 
 function restHeaders(extra: Record<string, string> = {}): Record<string, string> {
-  return {
-    apikey: SUPABASE_ANON_KEY,
-    Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-    ...extra,
-  };
+  return supabaseRestHeaders(extra);
 }
 
 function conditionOrExpr(category: string, condition: string): string {
@@ -1211,7 +510,7 @@ function listSelectCols(category: string): string {
   const table = categoryToTable[category];
   const roadExtras = table && ROAD_TABLES.has(table) ? `,${ROAD_EXTRA_COLUMNS}` : "";
   const categoryExtra = CATEGORY_EXTRA[category] ? `,${CATEGORY_EXTRA[category]}` : "";
-  return `${TABLE_LIST_COLUMNS}${roadExtras}${categoryExtra}`.replace(/\s+/g, "");
+  return `${TABLE_LIST_COLUMNS},province,district${roadExtras}${categoryExtra}`.replace(/\s+/g, "");
 }
 
 function resolveOrder(category: string, sort?: string, dir?: string): string {
@@ -1376,7 +675,7 @@ async function fetchCategoryCounts(signal: AbortSignal): Promise<Record<string, 
       chunk.map(async ([cat, table]) => {
         try {
           const res = await fetch(
-            `${SUPABASE_URL}/rest/v1/${table}?select=survey_id`,
+            `${supabaseUrl()}/rest/v1/${table}?select=survey_id`,
             { headers, cache: "no-store", signal }
           );
           const total = Number((res.headers.get("content-range") || "").split("/")[1] || 0);
@@ -1397,7 +696,7 @@ async function fetchDistinctColumn(category: string, column: string, signal: Abo
   if (!table) return [];
   try {
     const res = await fetch(
-      `${SUPABASE_URL}/rest/v1/${table}?select=${column}&${column}=not.is.null&order=${column}.asc`,
+      `${supabaseUrl()}/rest/v1/${table}?select=${column}&${column}=not.is.null&order=${column}.asc`,
       { headers: restHeaders({ Prefer: "count=none", Range: "0-4999" }), cache: "no-store", signal }
     );
     if (!res.ok) return [];
@@ -1411,7 +710,7 @@ async function fetchDistinctColumn(category: string, column: string, signal: Abo
 async function countTable(table: string, extraQuery: string, signal: AbortSignal): Promise<number> {
   const qs = extraQuery ? `select=survey_id&${extraQuery}` : "select=survey_id";
   try {
-    const res = await fetch(`${SUPABASE_URL}/rest/v1/${table}?${qs}`, {
+    const res = await fetch(`${supabaseUrl()}/rest/v1/${table}?${qs}`, {
       headers: restHeaders({ Prefer: "count=exact", Range: "0-0" }),
       cache: "no-store",
       signal,
@@ -1449,7 +748,7 @@ async function fetchCategoryStats(category: string, signal: AbortSignal): Promis
   }
   try {
     const res = await fetch(
-      `${SUPABASE_URL}/rest/v1/${table}?select=${col}`,
+      `${supabaseUrl()}/rest/v1/${table}?select=${col}`,
       { headers: restHeaders({ Prefer: "count=exact", Range: "0-4999" }), cache: "no-store", signal }
     );
     if (!res.ok) return { total: 0, good: 0, fair: 0, poor: 0 };
@@ -1508,7 +807,7 @@ async function fetchCategoryPage(opts: {
 
   if (locationFilter || derivedSort) {
     try {
-      const res = await fetch(`${SUPABASE_URL}/rest/v1/${table}?${queryBase}`, {
+      const res = await fetch(`${supabaseUrl()}/rest/v1/${table}?${queryBase}`, {
         headers: restHeaders({ Prefer: "count=none", Range: "0-4999" }),
         cache: "no-store",
         signal,
@@ -1539,7 +838,7 @@ async function fetchCategoryPage(opts: {
   const from = Math.max(0, page) * pageSize;
   const to = from + pageSize - 1;
   try {
-    const res = await fetch(`${SUPABASE_URL}/rest/v1/${table}?${queryBase}`, {
+    const res = await fetch(`${supabaseUrl()}/rest/v1/${table}?${queryBase}`, {
       headers: restHeaders({ Prefer: "count=exact", Range: `${from}-${to}` }),
       cache: "no-store",
       signal,
@@ -1579,6 +878,10 @@ function rowToRecord(row: any, cat: string): any {
     road_segment_length_m:       row.segment_length_m,
     road_segment_point_count:    row.segment_point_count,
     road_segment_avg_accuracy_m: row.segment_avg_accuracy,
+    gps_accuracy_m:
+      row.gps_accuracy_m ??
+      (row.segment_avg_accuracy > 0 ? row.segment_avg_accuracy : null) ??
+      accuracyFromGpsText(row.gps_point),
     road_segment_start_time:     row.segment_start_time,
     road_segment_end_time:       row.segment_end_time,
     source: row.source || raw?.source,
@@ -1610,6 +913,8 @@ function rowToRecord(row: any, cat: string): any {
     const skip = new Set([
       "photo", "photos", "raw_data", "id", "_id", "gps",
       "road_segment_points", "road_segment_geojson",
+      // Per-segment lines and attributes stay in raw_data; the list must stay slim.
+      "road_segment_surveys", "road_segment_surveys_2",
     ]);
     for (const [key, val] of Object.entries(raw)) {
       if (skip.has(key)) continue;
@@ -1668,23 +973,36 @@ function rowToRecord(row: any, cat: string): any {
   return normaliseRecord(record);
 }
 
+/** Turn storage paths into short-lived view URLs. data: photos stay as they are. */
+async function presentPhotos(photos: string[]): Promise<string[]> {
+  if (!photos.some((item) => isStoragePhotoPath(item))) return photos;
+  if (!photoStorageConfigured()) {
+    console.warn("Photo storage is not configured; storage paths were left out of the photo response");
+    return photos.filter((item) => !isStoragePhotoPath(item));
+  }
+  try {
+    const signed = await createSignedViewUrls(photos);
+    return signed.filter((item) => item.startsWith("data:") || /^https?:\/\//i.test(item));
+  } catch (err) {
+    console.error("Photo view links failed:", err instanceof Error ? err.message : "storage error");
+    return photos.filter((item) => !isStoragePhotoPath(item));
+  }
+}
+
 /** Fetch all photos for a survey from category tables (authoritative source). */
 async function fetchPhotosForSurveyId(surveyId: string): Promise<{ photo: string | null; photos: string[] }> {
-  const headers: Record<string, string> = {
-    apikey: SUPABASE_ANON_KEY,
-    Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-  };
+  const headers = restHeaders();
   const tables = Array.from(new Set(Object.values(categoryToTable)));
   for (const table of tables) {
     try {
       const res = await fetch(
-        `${SUPABASE_URL}/rest/v1/${table}?survey_id=eq.${encodeURIComponent(surveyId)}&select=photo,photos,raw_data&limit=1`,
+        `${supabaseUrl()}/rest/v1/${table}?survey_id=eq.${encodeURIComponent(surveyId)}&select=photo,photos,raw_data&limit=1`,
         { headers, cache: "no-store" }
       );
       if (!res.ok) continue;
       const rows = await res.json();
       if (!Array.isArray(rows) || rows.length === 0) continue;
-      const photos = normalizePhotos(rows[0]);
+      const photos = await presentPhotos(normalizePhotos(rows[0]));
       if (photos.length > 0) {
         return { photo: photos[0], photos };
       }
@@ -1695,13 +1013,13 @@ async function fetchPhotosForSurveyId(surveyId: string): Promise<{ photo: string
   // Fallback: unified view
   try {
     const res = await fetch(
-      `${SUPABASE_URL}/rest/v1/road_surveys?survey_id=eq.${encodeURIComponent(surveyId)}&select=photo,photos,raw_data&limit=1`,
+      `${supabaseUrl()}/rest/v1/road_surveys?survey_id=eq.${encodeURIComponent(surveyId)}&select=photo,photos,raw_data&limit=1`,
       { headers, cache: "no-store" }
     );
     if (res.ok) {
       const rows = await res.json();
       if (rows.length > 0) {
-        const photos = normalizePhotos(rows[0]);
+        const photos = await presentPhotos(normalizePhotos(rows[0]));
         if (photos.length > 0) {
           return { photo: photos[0], photos };
         }
@@ -1742,7 +1060,16 @@ async function hydrateMissingPhotos(records: any[]): Promise<void> {
 }
 
 export async function GET(req: Request) {
-  if (OFFLINE_MODE) {
+  try {
+    const auth = await authenticateRequest(req);
+    if (!auth) return unauthorized();
+  } catch (error) {
+    const down = authFailure(error);
+    if (down) return down;
+    throw error;
+  }
+
+  if (OFFLINE_MODE || !databaseConfigured()) {
     return NextResponse.json(loadLocalFallback());
   }
 
@@ -1836,8 +1163,16 @@ export async function GET(req: Request) {
         paginated: true,
       });
     } catch (err: any) {
-      console.error("Paginated roads fetch failed:", err?.message || err);
-      return NextResponse.json({ error: "Paginated fetch failed", records: [], total: 0 }, { status: 502 });
+      const message = String(err?.message || err || "");
+      console.error("Paginated roads fetch failed:", err?.name || "error");
+      const unreachable = err instanceof TypeError || /fetch failed|ECONNREFUSED|ECONNRESET|ENOTFOUND/i.test(message);
+      if (unreachable) {
+        return NextResponse.json(
+          { success: false, error: "The survey database is unavailable right now. Try again shortly.", records: [], total: 0 },
+          { status: 503 }
+        );
+      }
+      return NextResponse.json({ success: false, error: "Paginated fetch failed", records: [], total: 0 }, { status: 502 });
     } finally {
       clearTimeout(timeoutId);
     }
@@ -1869,18 +1204,15 @@ export async function GET(req: Request) {
     let serverRecords = await fetchAllCategoryTables(controller.signal);
     // Photos lazy-loaded per asset via ?photoFor= — bulk hydrate was timing out the dashboard.
 
-    // Segments fetched via ROAD_EXTRA_COLUMNS
+    // Road lines are drawn by GeoServer WMS, not shipped as GeoJSON.
 
     // Fallback: union view if table fetches returned nothing
     if (serverRecords.length === 0) {
       console.warn("Category tables empty/failed ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â trying road_surveys viewÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦");
       const res = await fetch(
-        `${SUPABASE_URL}/rest/v1/road_surveys?select=${VIEW_COLUMNS}&order=created_at.desc`,
+        `${supabaseUrl()}/rest/v1/road_surveys?select=${VIEW_COLUMNS}&order=created_at.desc`,
         {
-          headers: {
-            "apikey": SUPABASE_ANON_KEY,
-            "Authorization": `Bearer ${SUPABASE_ANON_KEY}`
-          },
+          headers: restHeaders(),
           cache: "no-store",
           signal: controller.signal
         }
@@ -1976,22 +1308,81 @@ export async function GET(req: Request) {
 
 
 
+/**
+ * Turn a failed PostgREST write into a status the caller can act on. A 401 or 403 from the
+ * database is a server key or grant problem, not the user's session, so it must not reach
+ * the phone as 401 (the collector signs out on 401).
+ */
+function databaseWriteFailed(status: number, errText: string) {
+  let detail = errText;
+  try {
+    const parsed = JSON.parse(errText);
+    detail = [parsed.message, parsed.details, parsed.hint].filter(Boolean).join(" ") || errText;
+  } catch {}
+  const rejectedRecord = status >= 400 && status < 500 && status !== 401 && status !== 403;
+  return NextResponse.json(
+    {
+      success: false,
+      error: rejectedRecord
+        ? "The survey database rejected this survey."
+        : "The survey database is not accepting writes right now. Try again later.",
+      detail: detail.slice(0, 500),
+    },
+    { status: rejectedRecord ? 400 : 502 }
+  );
+}
+
 export async function POST(req: Request) {
   let body: any = null;
+  let invalidJson = false;
   try {
     body = await req.json();
-  } catch (e) {}
+  } catch {
+    invalidJson = true;
+  }
 
-  if (!body || !body.record) {
-    return NextResponse.json({ error: "Missing record data" }, { status: 400 });
+  const rejected = await rejectWriter(req, false, body?.record?.user_id);
+  if (rejected) return rejected;
+
+  if (invalidJson) {
+    return NextResponse.json({ success: false, error: "Request body is not valid JSON" }, { status: 400 });
+  }
+  if (!body || !body.record || typeof body.record !== "object") {
+    return NextResponse.json({ success: false, error: "Missing record data" }, { status: 400 });
+  }
+
+  const sentCategory = body.record.asset_category;
+  if (sentCategory && !Object.prototype.hasOwnProperty.call(categoryToTable, sentCategory)) {
+    return NextResponse.json(
+      { success: false, error: `Unknown survey category "${sentCategory}". Update the app and try again.` },
+      { status: 400 }
+    );
   }
 
   const record = normaliseRecord(body.record);
+  // The phone always sends its own id, so retries upsert the same row. The dashboard form does not.
+  if (!record.id && !record._id) record.id = crypto.randomUUID();
 
   if (OFFLINE_MODE === false) {
+    if (!databaseConfigured()) return databaseNotConfigured();
+    const surveyKey = String(record.id || record._id || "").trim();
+    if (surveyKey) {
+      let storedBy: unknown;
+      try {
+        storedBy = await recordedByForSurvey(surveyKey);
+      } catch {
+        return NextResponse.json(
+          { success: false, error: "Could not check who recorded this survey." },
+          { status: 502 }
+        );
+      }
+      // A survey with no recorded collector is a dashboard entry: only dashboard users may overwrite it.
+      const ownedBySomeoneElse = storedBy === null ? await rejectWriter(req, true) : await rejectWriter(req, false, storedBy);
+      if (ownedBySomeoneElse) return ownedBySomeoneElse;
+    }
     const category = record.asset_category || "sealed";
     const tableName = categoryToTable[category] || "survey_sealed_roads";
-    
+
     const toFirestoreDocument = (obj: any) => {
       const fields: any = {};
       for (const [key, val] of Object.entries(obj)) {
@@ -2026,29 +1417,42 @@ export async function POST(req: Request) {
 
     try {
       const supabaseRow = mapDraftToSupabaseTable(record, tableName);
+      for (const key of Object.keys(supabaseRow)) {
+        if (supabaseRow[key] === null || supabaseRow[key] === undefined) delete supabaseRow[key];
+      }
+      if (Buffer.byteLength(JSON.stringify(supabaseRow)) > MAX_FALLBACK_ROW_BYTES) {
+        return NextResponse.json(
+          { success: false, error: "This survey is too large. Send photos separately." },
+          { status: 400 }
+        );
+      }
 
       // 1. Supabase write
-      const supabaseRes = await fetch(`${SUPABASE_URL}/rest/v1/${tableName}`, {
-        method: "POST",
-        headers: SUPABASE_WRITE_HEADERS,
-        body: JSON.stringify(supabaseRow)
-      });
+      const supabaseRes = await writeSurveyRow(
+        `${supabaseUrl()}/rest/v1/${tableName}`,
+        { method: "POST", headers: supabaseWriteHeaders() },
+        supabaseRow
+      );
 
       if (!supabaseRes.ok) {
-        const errText = await supabaseRes.text();
-        return NextResponse.json({ error: `Server write failed: ${errText}` }, { status: supabaseRes.status });
+        return databaseWriteFailed(supabaseRes.status, await supabaseRes.text());
       }
 
       invalidateServerCache();
 
-      return NextResponse.json({ success: true, record, source: "server" });
+      // Do not echo the record: it carries the photos, and the phone would download them again.
+      return NextResponse.json({ success: true, id: supabaseRow.survey_id, source: "server" });
     } catch (err: any) {
-      return NextResponse.json({ error: `Cannot reach server: ${err.message}` }, { status: 502 });
+      console.error("Survey write failed:", err instanceof Error ? err.name : "error");
+      return NextResponse.json(
+        { success: false, error: "The survey database is unavailable right now. Try again shortly." },
+        { status: 503 }
+      );
     }
   } else {
     // Standalone cache write
     try {
-      const cachePath = path.resolve(process.cwd(), "public", "roads-data.json");
+      const cachePath = ROADS_CACHE_PATH;
       if (fs.existsSync(cachePath)) {
         const fileContent = fs.readFileSync(cachePath, "utf-8");
         const json = JSON.parse(fileContent);
@@ -2070,10 +1474,13 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: `Failed to write to local cache: ${fsErr.message}` }, { status: 500 });
     }
   }
-  return NextResponse.json({ success: true, record });
+  return NextResponse.json({ error: "Survey was not saved" }, { status: 503 });
 }
 
 export async function DELETE(req: Request) {
+  const rejected = await rejectWriter(req, true);
+  if (rejected) return rejected;
+
   const { searchParams } = new URL(req.url);
   const id = searchParams.get("id");
 
@@ -2082,13 +1489,11 @@ export async function DELETE(req: Request) {
   }
 
   if (OFFLINE_MODE === false) {
+    if (!databaseConfigured()) return databaseNotConfigured();
     try {
       // 1. Fetch category from view first to identify table
-      const getRes = await fetch(`${SUPABASE_URL}/rest/v1/road_surveys?survey_id=eq.${id}&select=asset_category`, {
-        headers: {
-          "apikey": SUPABASE_ANON_KEY,
-          "Authorization": `Bearer ${SUPABASE_ANON_KEY}`
-        }
+      const getRes = await fetch(`${supabaseUrl()}/rest/v1/road_surveys?survey_id=eq.${id}&select=asset_category`, {
+        headers: restHeaders()
       });
       let category = "sealed";
       if (getRes.ok) {
@@ -2100,12 +1505,9 @@ export async function DELETE(req: Request) {
       const tableName = categoryToTable[category] || "survey_sealed_roads";
 
       // 2. Delete from Supabase specific table
-      const res = await fetch(`${SUPABASE_URL}/rest/v1/${tableName}?survey_id=eq.${id}`, {
+      const res = await fetch(`${supabaseUrl()}/rest/v1/${tableName}?survey_id=eq.${id}`, {
         method: "DELETE",
-        headers: {
-          "apikey": SUPABASE_ANON_KEY,
-          "Authorization": `Bearer ${SUPABASE_ANON_KEY}`
-        }
+        headers: restHeaders()
       });
       if (res.ok) {
         // Parallel delete from Firebase
@@ -2127,7 +1529,7 @@ export async function DELETE(req: Request) {
     }
   } else {
     try {
-      const cachePath = path.resolve(process.cwd(), "public", "roads-data.json");
+      const cachePath = ROADS_CACHE_PATH;
       if (fs.existsSync(cachePath)) {
         const fileContent = fs.readFileSync(cachePath, "utf-8");
         const json = JSON.parse(fileContent);
@@ -2144,10 +1546,13 @@ export async function DELETE(req: Request) {
       return NextResponse.json({ error: fsErr.message }, { status: 500 });
     }
   }
-  return NextResponse.json({ success: true, message: "Delete simulation succeeded." });
+  return NextResponse.json({ error: "Survey was not deleted" }, { status: 503 });
 }
 
 export async function PUT(req: Request) {
+  const rejected = await rejectWriter(req, true);
+  if (rejected) return rejected;
+
   let body: any = null;
   try {
     body = await req.json();
@@ -2164,6 +1569,7 @@ export async function PUT(req: Request) {
   }
 
   if (OFFLINE_MODE === false) {
+    if (!databaseConfigured()) return databaseNotConfigured();
     const toFirestoreDocument = (obj: any) => {
       const fields: any = {};
       for (const [key, val] of Object.entries(obj)) {
@@ -2202,16 +1608,17 @@ export async function PUT(req: Request) {
       const supabaseRow = mapDraftToSupabaseTable(record, tableName);
 
       // Update directly in Supabase using PATCH
-      const res = await fetch(`${SUPABASE_URL}/rest/v1/${tableName}?survey_id=eq.${id}`, {
-        method: "PATCH",
-        headers: {
-          "Content-Type": "application/json",
-          "apikey": SUPABASE_ANON_KEY,
-          "Authorization": `Bearer ${SUPABASE_ANON_KEY}`,
-          "Prefer": "return=representation"
+      const res = await writeSurveyRow(
+        `${supabaseUrl()}/rest/v1/${tableName}?survey_id=eq.${id}`,
+        {
+          method: "PATCH",
+          headers: restHeaders({
+            "Content-Type": "application/json",
+            Prefer: "return=representation",
+          }),
         },
-        body: JSON.stringify(supabaseRow)
-      });
+        supabaseRow
+      );
 
       if (res.ok) {
         // Parallel update in Firebase
@@ -2241,7 +1648,7 @@ export async function PUT(req: Request) {
     }
   } else {
     try {
-      const cachePath = path.resolve(process.cwd(), "public", "roads-data.json");
+      const cachePath = ROADS_CACHE_PATH;
       if (fs.existsSync(cachePath)) {
         const fileContent = fs.readFileSync(cachePath, "utf-8");
         const json = JSON.parse(fileContent);
@@ -2272,7 +1679,7 @@ export async function PUT(req: Request) {
       return NextResponse.json({ error: fsErr.message }, { status: 500 });
     }
   }
-  return NextResponse.json({ success: true, record });
+  return NextResponse.json({ error: "Survey was not saved" }, { status: 503 });
 }
 
 

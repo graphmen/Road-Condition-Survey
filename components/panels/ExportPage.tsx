@@ -8,7 +8,8 @@ import {
   getCategoryKey,
   getRecordStatus,
 } from "@/components/helpers";
-import { HIGHWAY_CORRIDORS, matchHighwayId } from "@/lib/highways";
+import { matchHighwayId } from "@/lib/highways";
+import { useReferenceData } from "@/lib/referenceData";
 import {
   ALL_PARAM_KEYS,
   EXPORT_PARAMETERS,
@@ -22,7 +23,6 @@ import {
   type ExportFormat,
 } from "@/lib/exportData";
 import { buildZip } from "@/lib/zip";
-import { ZIM_PROVINCES_DISTRICTS } from "@/lib/zimbabwe";
 
 function surveyDay(record: any): string | null {
   const raw = record?.survey_date || record?.created_at;
@@ -78,6 +78,7 @@ export default function ExportPage({
   const [selectedParams, setSelectedParams] = useState<string[]>(ALL_PARAM_KEYS.filter((k) => k !== "unknown"));
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  const reference = useReferenceData();
 
   const surveyors = useMemo(
     () => Array.from(new Set(records.map((r) => r.surveyor_name).filter(Boolean))).sort(),
@@ -159,7 +160,7 @@ export default function ExportPage({
 
   const corridorName = highway === "all"
     ? "national"
-    : HIGHWAY_CORRIDORS.find((h) => h.id === highway)?.name.replace(/\s+/g, "_").toLowerCase() || highway;
+    : reference.highways.find((h) => h.id === highway)?.name.replace(/\s+/g, "_").toLowerCase() || highway;
 
   const stamp = new Date().toISOString().slice(0, 10);
   const baseName = `roads_${corridorName}_${stamp}`;
@@ -247,10 +248,13 @@ export default function ExportPage({
           </div>
 
           <div>
+            {reference.status === "loading" && <div style={{ fontSize: 12, color: "var(--text-muted)", marginBottom: 8 }}>Loading provinces and highway corridors…</div>}
+            {reference.status === "error" && <div style={{ fontSize: 12, color: "#dc2626", marginBottom: 8 }}>{reference.error}</div>}
+            {reference.status === "ready" && reference.highways.length === 0 && <div style={{ fontSize: 12, color: "var(--text-muted)", marginBottom: 8 }}>No highway corridors are loaded.</div>}
             <div style={LABEL}>A-class corridor</div>
             <select value={highway} onChange={(e) => setHighway(e.target.value)} style={SELECT}>
               <option value="all">All roads (national)</option>
-              {HIGHWAY_CORRIDORS.map((h) => (
+              {reference.highways.map((h) => (
                 <option key={h.id} value={h.id}>{h.id} · {h.name}</option>
               ))}
             </select>
@@ -285,7 +289,7 @@ export default function ExportPage({
             <div style={LABEL}>Province</div>
             <select value={provinceFilter} onChange={(e) => { setProvinceFilter(e.target.value); setDistrictFilter("all"); }} style={SELECT}>
               <option value="all">All provinces</option>
-              {Object.keys(ZIM_PROVINCES_DISTRICTS).map((p) => (
+              {reference.provinces.map((p) => (
                 <option key={p} value={p}>{p}</option>
               ))}
             </select>
@@ -300,7 +304,7 @@ export default function ExportPage({
               style={{ ...SELECT, background: provinceFilter === "all" ? "#f4f6f5" : "#fff", cursor: provinceFilter === "all" ? "not-allowed" : "pointer" }}
             >
               <option value="all">All districts</option>
-              {provinceFilter !== "all" && (ZIM_PROVINCES_DISTRICTS[provinceFilter] || []).map((d) => (
+              {provinceFilter !== "all" && (reference.districtsByProvince[provinceFilter] || []).map((d) => (
                 <option key={d} value={d}>{d}</option>
               ))}
             </select>

@@ -8,7 +8,9 @@ import {
   formatGpsLabel,
   type UserProfile,
 } from "@/components/helpers";
-import { HIGHWAY_CORRIDORS, matchHighwayId } from "@/lib/highways";
+import { matchHighwayId } from "@/lib/highways";
+
+export type CorridorRef = { id: string; name: string };
 import { EXPORT_PARAMETERS } from "@/lib/exportData";
 
 export type ReportLevel = "national" | "provincial" | "district";
@@ -63,6 +65,7 @@ export type Briefing = {
 const ROLE_LABEL: Record<string, string> = {
   master_admin: "Master Administrator",
   ict_admin: "ICT Administrator",
+  developer: "System Developer",
   national_coordinator: "National Coordinator",
   provincial_coordinator: "Provincial Coordinator",
   district_coordinator: "District Coordinator",
@@ -120,12 +123,12 @@ export function filterReportRecords(records: any[], scope: ReportScope): any[] {
   });
 }
 
-export function buildBriefing(records: any[], scope: ReportScope): Briefing {
+export function buildBriefing(records: any[], scope: ReportScope, corridors: CorridorRef[] = []): Briefing {
   const filtered = filterReportRecords(records, scope);
   const tot = emptyRow("all", "All assets");
   const catMap = new Map<string, CondRow>();
   const corrMap: Record<string, CondRow> = {};
-  for (const h of HIGHWAY_CORRIDORS) corrMap[h.id] = emptyRow(h.id, `${h.id} ${h.name}`);
+  for (const h of corridors) corrMap[h.id] = emptyRow(h.id, `${h.id} ${h.name}`);
   const surveyorSet = new Set<string>();
   const poorAssets: any[] = [];
 
@@ -144,7 +147,7 @@ export function buildBriefing(records: any[], scope: ReportScope): Briefing {
 
   finish(tot);
   const categoryRows = Array.from(catMap.values()).map(finish).sort((a, b) => b.total - a.total);
-  const corridorRows = HIGHWAY_CORRIDORS.map((h) => finish(corrMap[h.id]));
+  const corridorRows = corridors.map((h) => finish(corrMap[h.id]));
   const worstCorridor = [...corridorRows].filter((h) => h.total >= 50).sort((a, b) => b.poorPct - a.poorPct)[0]
     || [...corridorRows].filter((h) => h.total > 0).sort((a, b) => b.poor - a.poor)[0]
     || null;
@@ -152,7 +155,7 @@ export function buildBriefing(records: any[], scope: ReportScope): Briefing {
 
   poorAssets.sort((a, b) => String(b.survey_date || "").localeCompare(String(a.survey_date || "")));
 
-  const corridor = HIGHWAY_CORRIDORS.find((h) => h.id === scope.highway);
+  const corridor = corridors.find((h) => h.id === scope.highway);
   const levelTitle =
     scope.level === "national" ? "Zimbabwe national road network"
     : scope.level === "provincial" ? `${scope.province === "all" ? "All provinces" : scope.province} provincial network`
@@ -315,7 +318,7 @@ export function downloadBriefingPdf(briefing: Briefing, officer?: UserProfile | 
     startY: ((doc as any).lastAutoTable?.finalY || 80) + 8,
     head: [["Corridor", "Total", "Good", "Fair", "Poor", "Poor %"]],
     body: briefing.corridorRows.filter((r) => r.total > 0).map((r) => [
-      `${r.key}  ${HIGHWAY_CORRIDORS.find((h) => h.id === r.key)?.name || ""}`,
+      r.label,
       String(r.total),
       String(r.good),
       String(r.fair),

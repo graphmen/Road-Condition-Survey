@@ -1,12 +1,27 @@
 import { Capacitor } from "@capacitor/core";
 
+const viteEnv =
+  typeof import.meta !== "undefined" && import.meta.env ? import.meta.env : ({} as Record<string, string | undefined>);
+
 /** Production dashboard URL baked into the APK (Settings → Server URL to change). */
 export const DEFAULT_SERVER_URL =
-  import.meta.env.VITE_DEFAULT_SERVER_URL ||
+  viteEnv.VITE_DEFAULT_SERVER_URL ||
   "https://road-condition-survey.vercel.app";
+
+/**
+ * Optional FastAPI Auth base (login / me / db-token).
+ * When unset, auth uses the dashboard server URL (Next may proxy to Auth API).
+ */
+export const AUTH_API_URL = (viteEnv.VITE_AUTH_API_URL || "").trim().replace(/\/$/, "");
 
 export function normalizeServerUrl(url: string): string {
   return url.trim().replace(/\/$/, "");
+}
+
+/** Base for /api/auth/* — Auth API when flagged, otherwise the survey server URL. */
+export function resolveAuthApiBase(apiBase: string): string {
+  if (AUTH_API_URL) return AUTH_API_URL;
+  return normalizeServerUrl(apiBase);
 }
 
 /** localhost / emulator URLs cannot work on a physical phone. */

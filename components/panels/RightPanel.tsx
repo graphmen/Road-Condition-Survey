@@ -6,7 +6,8 @@ import {
   BarChart, Bar, XAxis, YAxis, Tooltip as ChartTooltip,
 } from "recharts";
 import { getRecordStatus, getAssetType, getAssetName, getSadcValue } from "@/components/helpers";
-import { HIGHWAY_CORRIDORS, recordsForHighway } from "@/lib/highways";
+import { recordsForHighway } from "@/lib/highways";
+import { useReferenceData } from "@/lib/referenceData";
 
 interface RightPanelProps {
   records: any[];
@@ -17,38 +18,8 @@ function hwCount(records: any[], id: string) {
   return recordsForHighway(records, id).length;
 }
 
-const EXCLUDED_KEYS = new Set([
-  "_id",
-  "_geolocation",
-  "gps",
-  "raw_data",
-  "geom_point",
-  "geom_segment",
-  "road_segment_geojson",
-  "segment_geojson",
-  "road_segment_points",
-  "created_at",
-  "geom",
-  "geometry",
-  "type",
-  "coordinates",
-  "features",
-  "properties",
-  "geom_point_wkt",
-  "geom_segment_wkt",
-  "id",
-  "uuid",
-  "photo",
-  "photos",
-]);
-
-const formatKey = (key: string): string => {
-  return key
-    .replace(/_/g, " ")
-    .replace(/\b\w/g, c => c.toUpperCase());
-};
-
 export default function RightPanel({ records, onSelectRecord }: RightPanelProps) {
+  const reference = useReferenceData();
   const total = records.length;
   const good  = records.filter(r => getRecordStatus(r) === "good").length;
   const fair  = records.filter(r => getRecordStatus(r) === "fair").length;
@@ -64,7 +35,7 @@ export default function RightPanel({ records, onSelectRecord }: RightPanelProps)
     { name: "Under construction", value: underConstruction, color: "#2563eb" },
   ].filter(d => d.value > 0);
 
-  const hwData = HIGHWAY_CORRIDORS.map(h => ({
+  const hwData = reference.highways.map(h => ({
     name: h.id,
     assets: hwCount(records, h.id),
   })).filter(d => d.assets > 0);
@@ -77,6 +48,9 @@ export default function RightPanel({ records, onSelectRecord }: RightPanelProps)
 
   return (
     <>
+      {reference.status === "loading" && <div style={{ fontSize: 11, color: "var(--text-muted)", padding: "8px 12px" }}>Loading highway corridors…</div>}
+      {reference.status === "error" && <div style={{ fontSize: 11, color: "#dc2626", padding: "8px 12px" }}>{reference.error}</div>}
+      {reference.status === "ready" && reference.highways.length === 0 && <div style={{ fontSize: 11, color: "var(--text-muted)", padding: "8px 12px" }}>No highway corridors are loaded.</div>}
       {/* Network Snapshot */}
       <div className="snapshot-strip">
         <div className="snap-stat">
@@ -185,65 +159,6 @@ export default function RightPanel({ records, onSelectRecord }: RightPanelProps)
           </div>
         )}
 
-        {/* --- System Actions ------------------------------------ */}
-        <div>
-          <div className="section-label">System Actions</div>
-          <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 7 }}>
-            <button
-              style={{ background: "var(--bg-app)", border: "1px solid var(--border)", borderRadius: "var(--radius-md)", padding: "9px 12px", fontSize: 11, fontWeight: 600, color: "var(--text-secondary)", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "space-between", fontFamily: "var(--font-body)", transition: "all 0.15s" }}
-              onMouseOver={e => (e.currentTarget.style.borderColor = "var(--green)")}
-              onMouseOut={e => (e.currentTarget.style.borderColor = "var(--border)")}
-              onClick={() => {
-                // Gather all unique keys across all records
-                const allKeysSet = new Set<string>();
-                records.forEach(r => {
-                  Object.keys(r).forEach(k => {
-                    if (!EXCLUDED_KEYS.has(k)) {
-                      allKeysSet.add(k);
-                    }
-                  });
-                });
-                
-                // Define standard columns at the beginning
-                const leadColumns = ["asset_name", "asset_type", "condition", "latitude", "longitude"];
-                const otherKeys = Array.from(allKeysSet).filter(k => !leadColumns.includes(k));
-                const headers = [...leadColumns, ...otherKeys];
-                
-                // Build CSV lines
-                const rows = records.map(r => {
-                  return headers.map(header => {
-                    let val = "";
-                    if (header === "asset_name") val = getAssetName(r);
-                    else if (header === "asset_type") val = getAssetType(r);
-                    else if (header === "condition") val = getRecordStatus(r);
-                    else if (header === "latitude") val = r._geolocation?.[0] ?? "";
-                    else if (header === "longitude") val = r._geolocation?.[1] ?? "";
-                    else val = r[header] ?? "";
-                    
-                    // Escape CSV values
-                    const cell = String(val).replace(/"/g, '""');
-                    return `"${cell}"`;
-                  }).join(",");
-                });
-                
-                const csv = [headers.map(h => formatKey(h)).join(","), ...rows].join("\n");
-                const a = document.createElement("a");
-                a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8;" }));
-                a.download = "roads_full_export.csv";
-                a.click();
-              }}
-            >
-              Export Full Dataset (CSV) <ChevronRight size={13} />
-            </button>
-            <button
-              style={{ background: "#dc2626", border: "none", borderRadius: "var(--radius-md)", padding: "9px 12px", fontSize: 11, fontWeight: 700, color: "#ffffff", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "space-between", fontFamily: "var(--font-body)", opacity: 0.85, transition: "opacity 0.15s" }}
-              onMouseOver={e => (e.currentTarget.style.opacity = "1")}
-              onMouseOut={e => (e.currentTarget.style.opacity = "0.85")}
-            >
-              Archive Records <ChevronRight size={13} />
-            </button>
-          </div>
-        </div>
       </div>
     </>
   );

@@ -1,6 +1,10 @@
+import { clearDbToken } from "./dbToken.ts";
+import { resolveAuthApiBase } from "./serverConfig.ts";
+
 export type MobileUserRole =
   | "master_admin"
   | "ict_admin"
+  | "developer"
   | "national_coordinator"
   | "provincial_coordinator"
   | "district_coordinator"
@@ -47,6 +51,7 @@ export function saveMobileAuth(user: MobileUserProfile, token: string) {
 }
 
 export function clearMobileAuth() {
+  clearDbToken();
   localStorage.removeItem(USER_KEY);
   localStorage.removeItem(TOKEN_KEY);
 }
@@ -66,11 +71,13 @@ export async function validateMobileSession(apiBase: string): Promise<MobileUser
   const token = getMobileAuthToken();
   if (!token) return null;
   try {
-    const res = await mobileAuthFetch(apiBase, "/api/auth/me");
-    if (!res.ok) {
+    const res = await mobileAuthFetch(resolveAuthApiBase(apiBase), "/api/auth/me");
+    if (res.status === 401 || res.status === 403) {
       clearMobileAuth();
       return null;
     }
+    // A server outage is not a sign-out: keep working offline with the saved account.
+    if (!res.ok) return getMobileUser();
     const data = await res.json();
     if (data.success && data.user) {
       localStorage.setItem(USER_KEY, JSON.stringify(data.user));
@@ -85,6 +92,7 @@ export async function validateMobileSession(apiBase: string): Promise<MobileUser
 export const MOBILE_ROLE_LABELS: Record<MobileUserRole, string> = {
   master_admin: "Master Admin",
   ict_admin: "ICT Team",
+  developer: "System Developer",
   national_coordinator: "National Coordinator",
   provincial_coordinator: "Provincial Coordinator",
   district_coordinator: "District Coordinator",

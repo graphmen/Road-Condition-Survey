@@ -1,0 +1,29 @@
+{$DATA_HOST} {
+	@rest expression `{http.request.uri.path} == "/rest/v1" || {http.request.uri.path}.startsWith("/rest/v1/")`
+	handle @rest {
+		reverse_proxy supabase-api:8000
+	}
+	# Photo uploads and views with a signed token, and direct collector uploads with a
+	# database token (storage policies decide who writes where). Bucket admin stays private.
+	@photos path /storage/v1/object/upload/sign/* /storage/v1/object/sign/* /storage/v1/object/survey-photos/*
+	handle @photos {
+		reverse_proxy supabase-api:8000
+	}
+	handle {
+		respond "Not found" 404
+	}
+}
+
+{$MAPS_HOST} {
+	@admin expression `{http.request.uri.path}.startsWith("/geoserver/web") || {http.request.uri.path}.startsWith("/geoserver/rest") || {http.request.uri.path}.startsWith("/geoserver/j_spring")`
+	handle @admin {
+		respond "GeoServer admin is only available through an SSH tunnel to 127.0.0.1:8080" 403
+	}
+	@maps path_regexp ^/geoserver(?:/[^/]+)?/(?:wms|ows|wfs|wmts)(?:/.*)?$|^/geoserver/gwc/service(?:/.*)?$
+	handle @maps {
+		reverse_proxy geoserver:8080
+	}
+	handle {
+		respond "Not found" 404
+	}
+}

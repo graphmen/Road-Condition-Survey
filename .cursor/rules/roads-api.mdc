@@ -1,0 +1,14 @@
+---
+description: Survey API contract for /api/roads
+globs: app/api/**/*.ts
+alwaysApply: false
+---
+
+# Survey API
+
+Follow `.aiassistant/rules/api.md` and `.aiassistant/rules/offline-cache.md`.
+
+- Keep bulk list responses slim. No `segment_geojson`, `raw_data`, or photo blobs.
+- Read server env with `process.env["NAME"]`.
+- On a failed live fetch, return the existing `data/roads-cache.json` and do not write it. The file is not served publicly. `GET /api/roads` requires a signed-in user.
+- Inspect `app/page.tsx` and `mobile/src/App.tsx` before changing the response shape.

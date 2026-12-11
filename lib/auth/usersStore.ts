@@ -1,244 +1,165 @@
-import fs from "fs";
-import path from "path";
 import type { UserProfile, UserRole } from "@/components/helpers";
-import { hashPassword } from "./password";
-import {
-  TRAINING_EMAIL,
-  TRAINING_PASSWORD,
-  TRAINING_USER_PROFILE,
-} from "@/lib/trainingCredentials";
+import { appDb, appDbRead, AppDbUnavailable } from "./appDb";
 
 export type StoredUser = UserProfile & {
+  username?: string;
   password_hash?: string;
-  /** Legacy plaintext — migrated on read */
+  /** Legacy plaintext — hashed on import, never stored */
   password?: string;
 };
 
-const USERS_FILE = path.resolve(process.cwd(), "public", "users-db.json");
+const USER_COLUMNS = [
+  "id",
+  "email",
+  "username",
+  "full_name",
+  "phone_number",
+  "role",
+  "province",
+  "district",
+  "created_by",
+  "is_active",
+  "must_change_password",
+  "is_super_admin",
+  "is_training_account",
+  "password_hash",
+  "last_login_at",
+  "sessions_revoked_at",
+  "created_at",
+  "updated_at",
+].join(",");
 
-/** Vercel/serverless deployments ship a read-only bundle — persist only locally. */
-function canPersistUsersStore(): boolean {
-  return !process.env.VERCEL && !process.env.AWS_LAMBDA_FUNCTION_NAME;
+const WRITE_FIELDS = [
+  "id",
+  "email",
+  "username",
+  "full_name",
+  "phone_number",
+  "role",
+  "province",
+  "district",
+  "created_by",
+  "is_active",
+  "must_change_password",
+  "is_super_admin",
+  "is_training_account",
+  "password_hash",
+  "last_login_at",
+  "sessions_revoked_at",
+  "created_at",
+  "updated_at",
+] as const;
+
+/** Session checks reuse a user row briefly. Writes in this process drop the entry. */
+const USER_CACHE_MS = 30_000;
+type CacheEntry = { at: number; user: StoredUser | null };
+const userCache = new Map<string, CacheEntry>();
+
+export class UserAlreadyExists extends Error {
+  constructor() {
+    super("User with this email already exists");
+    this.name = "UserAlreadyExists";
+  }
 }
 
-const DEFAULT_PASSWORDS: Record<string, string> = {
-  "ict.admin@transport.gov.zw": "Admin@ZimRoads2026!",
-  "national.coordinator@transport.gov.zw": "Coord@ZimRoads2026!",
-  "harare.coord@transport.gov.zw": "Harare@ZimRoads2026!",
-  "harare.district@transport.gov.zw": "District@ZimRoads2026!",
-  "field.surveyor1@transport.gov.zw": "Surveyor@ZimRoads2026!",
-  "hurungwetrees@gmail.com": "Master@ZimRoads2026!",
-  [TRAINING_EMAIL]: TRAINING_PASSWORD,
-};
+export function isUserAlreadyExists(error: unknown): boolean {
+  return error instanceof UserAlreadyExists || (error instanceof Error && error.name === "UserAlreadyExists");
+}
 
-export const INITIAL_USERS: StoredUser[] = [
-  {
-    id: "usr-super-1",
-    email: "hurungwetrees@gmail.com",
-    full_name: "Manuel Ndebele (Super Master Admin)",
-    phone_number: "+263773807928",
-    role: "master_admin",
-    is_active: true,
-    is_super_admin: true,
-    must_change_password: false,
-    password_hash: hashPassword("Master@ZimRoads2026!"),
-  },
-  {
-    id: "usr-master-1",
-    email: "ict.admin@transport.gov.zw",
-    full_name: "Eng. T. Masango (Master Admin)",
-    phone_number: "+263 77 100 0001",
-    role: "master_admin",
-    is_active: true,
-    must_change_password: false,
-    password_hash: hashPassword("Admin@ZimRoads2026!"),
-  },
-  {
-    id: "usr-national-1",
-    email: "national.coordinator@transport.gov.zw",
-    full_name: "Eng. C. Moyo (National Coordinator)",
-    phone_number: "+263 77 200 0002",
-    role: "national_coordinator",
-    is_active: true,
-    must_change_password: false,
-    password_hash: hashPassword("Coord@ZimRoads2026!"),
-  },
-  {
-    id: "usr-provincial-harare",
-    email: "harare.coord@transport.gov.zw",
-    full_name: "Eng. R. Ndlovu (Harare Provincial Coordinator)",
-    phone_number: "+263 77 300 0003",
-    role: "provincial_coordinator",
-    province: "Harare",
-    is_active: true,
-    must_change_password: false,
-    password_hash: hashPassword("Harare@ZimRoads2026!"),
-  },
-  {
-    id: "usr-district-harare",
-    email: "harare.district@transport.gov.zw",
-    full_name: "Eng. S. Sibanda (Harare Central District Coordinator)",
-    phone_number: "+263 77 400 0004",
-    role: "district_coordinator",
-    province: "Harare",
-    district: "Harare",
-    is_active: true,
-    must_change_password: false,
-    password_hash: hashPassword("District@ZimRoads2026!"),
-  },
-  {
-    id: "usr-collector-1",
-    email: "field.surveyor1@transport.gov.zw",
-    full_name: "Eng. Z. Chitate (Field Surveyor)",
-    phone_number: "+263 77 500 0005",
-    role: "data_collector",
-    province: "Harare",
-    district: "Harare",
-    is_active: true,
-    must_change_password: false,
-    password_hash: hashPassword("Surveyor@ZimRoads2026!"),
-  },
-  {
-    ...TRAINING_USER_PROFILE,
-    password_hash: hashPassword(TRAINING_PASSWORD),
-  },
-];
-
-function ensureTrainingUser(users: StoredUser[]): StoredUser[] {
-  const email = TRAINING_EMAIL.toLowerCase();
-  const idx = users.findIndex((u) => (u.email || "").toLowerCase() === email);
-  if (idx === -1) {
-    return [
-      ...users,
-      {
-        ...TRAINING_USER_PROFILE,
-        password_hash: hashPassword(TRAINING_PASSWORD),
-      },
-    ];
+function readCache(id: string): StoredUser | null | undefined {
+  const hit = userCache.get(id);
+  if (!hit) return undefined;
+  if (Date.now() - hit.at >= USER_CACHE_MS) {
+    userCache.delete(id);
+    return undefined;
   }
-  const existing = users[idx];
-  const complete =
-    existing.password_hash &&
-    existing.is_training_account &&
-    existing.role === TRAINING_USER_PROFILE.role &&
-    existing.must_change_password === false;
-  if (complete) return users;
-  const next = [...users];
-  next[idx] = {
-    ...existing,
-    ...TRAINING_USER_PROFILE,
-    password_hash: existing.password_hash || hashPassword(TRAINING_PASSWORD),
-    id: existing.id || TRAINING_USER_PROFILE.id,
+  return hit.user;
+}
+
+function writeCache(id: string, user: StoredUser | null): void {
+  userCache.set(id, { at: Date.now(), user });
+}
+
+function dropCache(id: string): void {
+  userCache.delete(id);
+}
+
+function text(value: unknown): string | undefined {
+  if (value === null || value === undefined) return undefined;
+  const asText = String(value);
+  return asText === "" ? undefined : asText;
+}
+
+function fromRow(row: Record<string, unknown>): StoredUser {
+  return {
+    id: String(row.id),
+    email: String(row.email ?? ""),
+    username: text(row.username),
+    full_name: String(row.full_name ?? ""),
+    phone_number: row.phone_number === null || row.phone_number === undefined ? undefined : String(row.phone_number),
+    role: row.role as UserRole,
+    province: text(row.province),
+    district: text(row.district),
+    created_by: text(row.created_by),
+    is_active: row.is_active !== false,
+    must_change_password: !!row.must_change_password,
+    is_super_admin: !!row.is_super_admin,
+    is_training_account: !!row.is_training_account,
+    password_hash: text(row.password_hash),
+    last_login_at: text(row.last_login_at),
+    sessions_revoked_at: text(row.sessions_revoked_at),
+    created_at: text(row.created_at),
+    updated_at: text(row.updated_at),
   };
-  return next;
 }
 
-function migrateUserPasswords(users: StoredUser[]): StoredUser[] {
-  let changed = false;
-  let migrated = ensureTrainingUser(users);
-  if (migrated.length !== users.length) changed = true;
-  migrated = migrated.map((u) => {
-    let next = { ...u };
-    if (next.email.toLowerCase() === "hurungwetrees@gmail.com") {
-      const fullName = next.full_name.includes("Super")
-        ? next.full_name
-        : `${next.full_name} (Super Master Admin)`;
-      if (
-        next.role !== "master_admin" ||
-        !next.is_super_admin ||
-        next.full_name !== fullName
-      ) {
-        next = {
-          ...next,
-          role: "master_admin",
-          is_super_admin: true,
-          full_name: fullName,
-        };
-        changed = true;
-      }
-    }
-    if (next.email.toLowerCase() === TRAINING_EMAIL.toLowerCase()) {
-      const needsTrainingUpdate =
-        next.role !== TRAINING_USER_PROFILE.role ||
-        next.must_change_password !== false ||
-        !next.is_training_account ||
-        !next.is_active ||
-        !next.password_hash;
-      if (needsTrainingUpdate) {
-        next = {
-          ...next,
-          ...TRAINING_USER_PROFILE,
-          password_hash: next.password_hash || hashPassword(TRAINING_PASSWORD),
-          id: next.id || TRAINING_USER_PROFILE.id,
-        };
-        changed = true;
-      }
-    }
-    if (next.password_hash) {
-      delete next.password;
-      return next;
-    }
-    const plain =
-      next.password ||
-      DEFAULT_PASSWORDS[(next.email || "").toLowerCase()] ||
-      "Admin@ZimRoads2026!";
-    next.password_hash = hashPassword(plain);
-    delete next.password;
-    changed = true;
-    return next;
-  });
-  if (changed && canPersistUsersStore()) writeUsersStore(migrated);
-  return migrated;
-}
-
-export function getUsersStore(): StoredUser[] {
-  try {
-    if (fs.existsSync(USERS_FILE)) {
-      const data = fs.readFileSync(USERS_FILE, "utf-8");
-      const parsed = JSON.parse(data);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        return migrateUserPasswords(parsed);
-      }
-    }
-  } catch (e) {
-    console.error("Error reading users-db.json:", e);
+function toRow(user: Partial<StoredUser>): Record<string, unknown> {
+  const row: Record<string, unknown> = {};
+  for (const key of WRITE_FIELDS) {
+    if (!Object.prototype.hasOwnProperty.call(user, key)) continue;
+    const value = user[key];
+    if (value === undefined) continue;
+    row[key] = value;
   }
-  if (canPersistUsersStore()) {
-    try {
-      fs.writeFileSync(USERS_FILE, JSON.stringify(INITIAL_USERS, null, 2), "utf-8");
-    } catch (e) {
-      console.warn("Could not seed users-db.json:", e);
-    }
-  }
-  return INITIAL_USERS;
+  return row;
 }
 
-export function writeUsersStore(users: StoredUser[]): void {
-  if (!canPersistUsersStore()) return;
-  const sanitized = users.map(({ password_hash, password: _p, ...rest }) => ({
-    ...rest,
-    password_hash,
-  }));
-  try {
-    fs.writeFileSync(USERS_FILE, JSON.stringify(sanitized, null, 2), "utf-8");
-  } catch (e) {
-    const code = (e as NodeJS.ErrnoException)?.code;
-    if (code === "EROFS" || code === "EPERM") return;
-    throw e;
-  }
+async function readUsers(query: string): Promise<StoredUser[]> {
+  const rows = await appDbRead<Record<string, unknown>[]>(query);
+  return rows.map(fromRow);
 }
 
-export function findUserById(id: string): StoredUser | undefined {
-  return getUsersStore().find((u) => u.id === id);
+export async function listUsers(): Promise<StoredUser[]> {
+  return readUsers(`app_users?select=${USER_COLUMNS}&order=created_at.asc.nullsfirst,id.asc`);
 }
 
-export function findUserByEmailOrUsername(query: string): StoredUser | undefined {
+export async function findUserById(id: string): Promise<StoredUser | undefined> {
+  const cached = readCache(id);
+  if (cached !== undefined) return cached ?? undefined;
+  const users = await readUsers(
+    `app_users?id=eq.${encodeURIComponent(id)}&select=${USER_COLUMNS}&limit=1`
+  );
+  const user = users[0] ?? null;
+  writeCache(id, user);
+  return user ?? undefined;
+}
+
+export async function findUserByEmailOrUsername(query: string): Promise<StoredUser | undefined> {
   const q = query.trim().toLowerCase();
-  return getUsersStore().find((u) => {
-    const email = (u.email || "").toLowerCase();
-    const username = email.split("@")[0];
-    return email === q || username === q || u.id === q;
+  if (!q) return undefined;
+  const users = await listUsers();
+  const matches = users.filter((user) => {
+    const email = (user.email || "").toLowerCase();
+    const username = (user.username || "").toLowerCase();
+    const local = email.split("@")[0];
+    return email === q || username === q || local === q || user.id === q;
   });
+  return (
+    matches.find((user) => user.email.toLowerCase() === q) ||
+    matches.find((user) => (user.username || "").toLowerCase() === q) ||
+    matches.find((user) => user.id === q) ||
+    matches[0]
+  );
 }
 
 export function stripSecrets(user: StoredUser): UserProfile {
@@ -246,16 +167,71 @@ export function stripSecrets(user: StoredUser): UserProfile {
   return clean;
 }
 
-export function updateUserById(
-  id: string,
-  patch: Partial<StoredUser>
-): StoredUser | null {
-  const users = getUsersStore();
-  const idx = users.findIndex((u) => u.id === id);
-  if (idx === -1) return null;
-  users[idx] = { ...users[idx], ...patch };
-  writeUsersStore(users);
-  return users[idx];
+export async function createUser(user: StoredUser): Promise<StoredUser> {
+  dropCache(user.id);
+  const response = await appDb("app_users", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Prefer: "return=representation",
+    },
+    body: JSON.stringify(toRow(user)),
+  });
+  if (response.status === 409) throw new UserAlreadyExists();
+  if (!response.ok) {
+    console.error("Create user failed:", response.status);
+    throw new AppDbUnavailable();
+  }
+  const rows = (await response.json()) as Record<string, unknown>[];
+  const created = fromRow(rows[0]);
+  writeCache(created.id, created);
+  return created;
+}
+
+export async function updateUserById(id: string, patch: Partial<StoredUser>): Promise<StoredUser | null> {
+  dropCache(id);
+  const body = toRow(patch);
+  delete body.id;
+  if (Object.keys(body).length === 0) {
+    return (await findUserById(id)) ?? null;
+  }
+  const response = await appDb(`app_users?id=eq.${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    headers: {
+      "Content-Type": "application/json",
+      Prefer: "return=representation",
+    },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    console.error("Update user failed:", response.status);
+    throw new AppDbUnavailable();
+  }
+  const rows = (await response.json()) as Record<string, unknown>[];
+  if (!rows[0]) {
+    writeCache(id, null);
+    return null;
+  }
+  const updated = fromRow(rows[0]);
+  writeCache(updated.id, updated);
+  return updated;
+}
+
+/** Remove an account permanently. Returns false when the id is unknown. */
+export async function deleteUserById(id: string): Promise<boolean> {
+  dropCache(id);
+  const response = await appDb(`app_users?id=eq.${encodeURIComponent(id)}`, {
+    method: "DELETE",
+    headers: { Prefer: "return=representation" },
+  });
+  if (!response.ok) {
+    console.error("Delete user failed:", response.status);
+    throw new AppDbUnavailable();
+  }
+  const rows = (await response.json()) as unknown[];
+  const removed = Array.isArray(rows) && rows.length > 0;
+  if (removed) writeCache(id, null);
+  return removed;
 }
 
 export function isSuperAdmin(user: UserProfile | StoredUser | undefined): boolean {
@@ -268,13 +244,14 @@ export function provisionableRoles(caller: UserProfile): UserRole[] {
     return [
       "master_admin",
       "ict_admin",
+      "developer",
       "national_coordinator",
       "provincial_coordinator",
       "district_coordinator",
       "data_collector",
     ];
   }
-  if (caller.role === "ict_admin") {
+  if (caller.role === "ict_admin" || caller.role === "developer") {
     return [
       "national_coordinator",
       "provincial_coordinator",

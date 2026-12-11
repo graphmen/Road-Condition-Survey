@@ -7,11 +7,12 @@ import LeftNav, { type NavModule } from "@/components/panels/LeftNav";
 import InnerPanel from "@/components/panels/InnerPanel";
 import RightPanel from "@/components/panels/RightPanel";
 import FullPageModule from "@/components/panels/FullPageModule";
+import { readSettingsSectionFromUrl } from "@/components/panels/SettingsPage";
 import LoginModal from "@/components/LoginModal";
 import FeatureDetailModal from "@/components/FeatureDetailModal";
 import MapErrorBoundary from "@/components/MapErrorBoundary";
 import { useInactivityTimeout, clearInactivityTimestamp } from "@/hooks/useInactivityTimeout";
-import { validateStoredSession, clearAuthSession } from "@/lib/authClient";
+import { validateStoredSession, clearAuthSession, authFetch } from "@/lib/authClient";
 import {
   enrichRecordGeo,
   buildMapGoto,
@@ -27,6 +28,7 @@ import {
   filterRecordsByRoleScope,
   canManageUsers,
   canReviewDeletions,
+  canAccessSystemObservability,
 } from "@/components/helpers";
 import { INITIAL_VISIBLE_LAYERS, ALL_OVERLAY_KEYS } from "@/lib/mapLayers";
 
@@ -43,12 +45,12 @@ const MapView = dynamic(() => import("@/components/MapView"), {
 });
 
 // Full-page overlay modules
-const FULLPAGE_MODULES: NavModule[] = ["dashboard", "highways", "analytics", "survey", "database", "gallery", "reports", "documents", "export", "users", "approvals", "settings"];
+const FULLPAGE_MODULES: NavModule[] = ["dashboard", "highways", "analytics", "survey", "database", "gallery", "reports", "documents", "export", "users", "approvals", "settings", "system"];
 const NAV_STORAGE_KEY = "roads_active_module";
 const ALL_NAV_MODULES: NavModule[] = [
   "dashboard", "assets", "highways", "analytics", "survey",
   "database", "gallery", "reports", "documents", "export",
-  "users", "approvals", "settings",
+  "users", "approvals", "settings", "system",
 ];
 
 function canonicalizeNavModule(m: NavModule): NavModule {
@@ -78,6 +80,7 @@ export default function Home() {
   // Active user session state
   const [currentUser, setCurrentUser] = useState<UserProfile>(EMPTY_USER);
   const [isAuthenticated, setIsAuthenticated] = useState<boolean | null>(null);
+  const [restoredPasswordChangeUser, setRestoredPasswordChangeUser] = useState<UserProfile | null>(null);
 
   const [activeModule, setActiveModule]       = useState<NavModule>("assets");
   const [fullPageModule, setFullPageModule]   = useState<NavModule | null>(null);
@@ -102,8 +105,10 @@ export default function Home() {
     validateStoredSession().then((user) => {
       if (user) {
         setCurrentUser(user);
-        setIsAuthenticated(true);
+        setRestoredPasswordChangeUser(user.must_change_password ? user : null);
+        setIsAuthenticated(!user.must_change_password);
       } else {
+        setRestoredPasswordChangeUser(null);
         setIsAuthenticated(false);
       }
     });
@@ -114,7 +119,19 @@ export default function Home() {
     clearInactivityTimestamp();
     setCurrentUser(EMPTY_USER);
     setIsAuthenticated(false);
+    setRestoredPasswordChangeUser(null);
     setToast({ message: "You have been signed out.", type: "info" });
+  };
+
+  // Settings refresh: reload role and scope from the server; a rejected token signs out
+  const handleRefreshProfile = async () => {
+    const user = await validateStoredSession();
+    if (!user) {
+      handleSignOut();
+      return;
+    }
+    setCurrentUser(user);
+    setToast({ message: "Account details reloaded.", type: "success" });
   };
 
   // Automatic 15-minute inactivity session timeout
@@ -157,7 +174,7 @@ export default function Home() {
     if (!silent) setIsLoading(true);
     try {
       const url = force ? "/api/roads?refresh=1" : "/api/roads";
-      const res = await fetch(url, { cache: "no-store" });
+      const res = await authFetch(url, { cache: "no-store" });
       if (!res.ok) throw new Error(`Could not load surveys (HTTP ${res.status}). Try Refresh Data again.`);
       const data = await res.json();
       setRecords(enrichRecordsWithPhotos(data.records || []));
@@ -180,10 +197,14 @@ export default function Home() {
     if (isAuthenticated !== true) return;
     if (navHydrated) return;
 
-    const stored = parseStoredNavModule(sessionStorage.getItem(NAV_STORAGE_KEY));
+    // A ?section= link opens Settings even in a fresh tab
+    const stored = readSettingsSectionFromUrl()
+      ? "settings"
+      : parseStoredNavModule(sessionStorage.getItem(NAV_STORAGE_KEY));
     let next: NavModule | null = stored;
     if (next === "users" && !canManageUsers(currentUser)) next = null;
     if (next === "approvals" && !canReviewDeletions(currentUser)) next = null;
+    if (next === "system" && !canAccessSystemObservability(currentUser)) next = null;
 
     if (next) {
       setActiveModule(next);
@@ -202,6 +223,13 @@ export default function Home() {
     if (!navHydrated) return;
     sessionStorage.setItem(NAV_STORAGE_KEY, activeModule);
   }, [navHydrated, activeModule]);
+
+  useEffect(() => {
+    if (isAuthenticated !== true || canAccessSystemObservability(currentUser) || fullPageModule !== "system") return;
+    setFullPageModule(null);
+    setActiveModule("assets");
+    setInnerOpen(true);
+  }, [isAuthenticated, currentUser, fullPageModule]);
 
   // Survey / Database / Gallery page from the API. Skip the full 2k-record dump until the map needs it.
   useEffect(() => {
@@ -345,6 +373,10 @@ export default function Home() {
       setToast({ message: "You do not have permission to review deletions.", type: "error" });
       return;
     }
+    if (m === "system" && !canAccessSystemObservability(currentUser)) {
+      setToast({ message: "You do not have permission to view system health.", type: "error" });
+      return;
+    }
     setActiveModule(m);
     if (FULLPAGE_MODULES.includes(m)) {
       setFullPageModule(m);
@@ -464,9 +496,11 @@ export default function Home() {
       {/* Render Login Screen Overlay when unauthenticated */}
       {isAuthenticated === false && (
         <LoginModal
+          forcedPasswordChangeUser={restoredPasswordChangeUser}
           onLoginSuccess={(user) => {
             setCurrentUser(user);
             setIsAuthenticated(true);
+            setRestoredPasswordChangeUser(null);
             setToast({ message: `Welcome back, ${user.full_name}!`, type: "success" });
           }}
         />
@@ -487,6 +521,7 @@ export default function Home() {
         <LeftNav
           active={activeModule}
           onSelect={handleNavSelect}
+          currentUser={currentUser}
         />
 
         {/* Inner panel — map layers only, hidden during full-page overlays */}
@@ -570,6 +605,7 @@ export default function Home() {
               currentUser={currentUser}
               onNavSelect={handleNavSelect}
               onSignOut={handleSignOut}
+              onRefreshProfile={handleRefreshProfile}
             />
           )}
         </div>

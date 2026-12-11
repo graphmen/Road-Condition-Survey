@@ -1,0 +1,14 @@
+---
+description: Local and VPS Docker data plane for Postgres, PostgREST, and GeoServer
+globs: docker-compose.yml,docker/**,scripts/**
+alwaysApply: false
+---
+
+# Data plane
+
+Follow `.aiassistant/rules/data-plane.md`.
+
+- Do not delete the `supabase_db_data` volume or run `init-docker-env.mjs --force`.
+- Keep `POSTGRES_HOST=/var/run/postgresql` on the db service and `PGRST_ADMIN_SERVER_PORT=3001` on PostgREST.
+- `scripts/up.ps1` is not the VPS command. The VPS command uses `--profile vps` and does not start `web` or `api`.
+- Do not print secrets from `.env.docker`.

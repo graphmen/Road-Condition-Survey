@@ -1,0 +1,4 @@
+email,full_name,role,province,district,phone_number,username
+cohort.provincial@example.invalid,Example Provincial Coordinator,provincial_coordinator,Example Province,,,
+cohort.district@example.invalid,Example District Coordinator,district_coordinator,Example Province,Example District,,
+cohort.collector@example.invalid,Example Survey Collector,data_collector,Example Province,Example District,,
