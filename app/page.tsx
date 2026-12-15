@@ -29,6 +29,7 @@ import {
   canManageUsers,
   canReviewDeletions,
   canAccessSystemObservability,
+  canAccessDataExport,
 } from "@/components/helpers";
 import { INITIAL_VISIBLE_LAYERS, ALL_OVERLAY_KEYS } from "@/lib/mapLayers";
 
@@ -205,6 +206,7 @@ export default function Home() {
     if (next === "users" && !canManageUsers(currentUser)) next = null;
     if (next === "approvals" && !canReviewDeletions(currentUser)) next = null;
     if (next === "system" && !canAccessSystemObservability(currentUser)) next = null;
+    if (next === "export" && !canAccessDataExport(currentUser)) next = null;
 
     if (next) {
       setActiveModule(next);
@@ -225,7 +227,10 @@ export default function Home() {
   }, [navHydrated, activeModule]);
 
   useEffect(() => {
-    if (isAuthenticated !== true || canAccessSystemObservability(currentUser) || fullPageModule !== "system") return;
+    if (isAuthenticated !== true) return;
+    const blockedSystem = fullPageModule === "system" && !canAccessSystemObservability(currentUser);
+    const blockedExport = fullPageModule === "export" && !canAccessDataExport(currentUser);
+    if (!blockedSystem && !blockedExport) return;
     setFullPageModule(null);
     setActiveModule("assets");
     setInnerOpen(true);
@@ -377,6 +382,10 @@ export default function Home() {
       setToast({ message: "You do not have permission to view system health.", type: "error" });
       return;
     }
+    if (m === "export" && !canAccessDataExport(currentUser)) {
+      setToast({ message: "You do not have permission to export survey data.", type: "error" });
+      return;
+    }
     setActiveModule(m);
     if (FULLPAGE_MODULES.includes(m)) {
       setFullPageModule(m);
@@ -475,22 +484,6 @@ export default function Home() {
           </div>
         </div>
       </header>
-      )}
-
-      {isAuthenticated === true && currentUser?.is_training_account && (
-        <div
-          style={{
-            background: "linear-gradient(90deg, #004d26, #006633)",
-            color: "#fff",
-            textAlign: "center",
-            padding: "8px 16px",
-            fontSize: 11,
-            fontWeight: 600,
-            borderBottom: "2px solid #ffd100",
-          }}
-        >
-          Training mode — viewing all live survey data on the server so trainees can explore the full dashboard (map, analytics & records).
-        </div>
       )}
 
       {/* Render Login Screen Overlay when unauthenticated */}

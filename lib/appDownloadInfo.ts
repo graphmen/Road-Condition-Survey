@@ -11,12 +11,6 @@ export type AppDownloadInfo = {
   sizeBytes: number | null;
   available: boolean;
   changelog?: string;
-  trainingLogin?: {
-    email: string;
-    password: string;
-    role: string;
-    note: string;
-  };
   dashboardUrl?: string;
 };
 

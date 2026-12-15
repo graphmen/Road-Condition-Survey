@@ -3,9 +3,11 @@ import { useState, useEffect, useMemo, memo } from "react";
 import { Activity, LayoutDashboard, Route, BarChart2, ClipboardCheck, Download, ArrowUpDown, Search, X, ChevronDown, ChevronUp, Camera, FileText, BookOpen, Trash2, Compass, Users, ShieldAlert, ChevronLeft, ChevronRight, LayoutGrid, Table2, Settings } from "lucide-react";
 import {
   getRecordStatus, getAssetType, getAssetName, formatStatusLabel, getStatusColor, normalizePhotos, mergePhotoLists, getSadcValue,
+  isBrowserPhotoSrc, photosNeedSigning,
   AUTHORITY_OPTIONS, CONDITION_WITH_CONSTRUCTION_OPTIONS,
   formatGpsLabel,
   parseJunctionFilterLanes, resizeJunctionFilterLanes, serializeJunctionFilterLanes, MAX_JUNCTION_FILTER_LANES,
+  canAccessDataExport,
   type JunctionFilterLane,
 } from "@/components/helpers";
 import { OVERLAY_GROUPS } from "@/lib/mapLayers";
@@ -202,16 +204,18 @@ function SurveyDetailDrawer({
   const [loadingPhotos, setLoadingPhotos] = useState(false);
   const status = getRecordStatus(record);
   const photos = useMemo(
-    () => mergePhotoLists(normalizePhotos(record), fetchedPhotos),
+    () =>
+      mergePhotoLists(normalizePhotos(record), fetchedPhotos).filter(isBrowserPhotoSrc),
     [record, fetchedPhotos]
   );
 
   useEffect(() => {
     setFetchedPhotos([]);
+    setLoadingPhotos(false);
     const id = record.id || record._id || record.survey_id;
     if (!id) return;
     const embedded = normalizePhotos(record);
-    if (embedded.length > 0) {
+    if (embedded.length > 0 && !photosNeedSigning(embedded)) {
       setFetchedPhotos(embedded);
       return;
     }
@@ -234,7 +238,7 @@ function SurveyDetailDrawer({
       })
       .catch(() => {})
       .finally(() => {
-        if (alive) setLoadingPhotos(false);
+        setLoadingPhotos(false);
       });
     return () => {
       alive = false;
@@ -4162,7 +4166,9 @@ export default function FullPageModule({ module, records, onSelectRecord, onClos
         {module === "gallery"   && <GalleryPage   records={records} onSelectRecord={onSelectRecord} />}
         {module === "reports"   && <ReportsPage   records={records} onSelectRecord={onSelectRecord} currentUser={activeUser} />}
         {module === "documents" && <DocumentsPage />}
-        {module === "export"    && <ExportPage    records={records} onSelectRecord={onSelectRecord} />}
+        {module === "export" && canAccessDataExport(activeUser) && (
+          <ExportPage records={records} onSelectRecord={onSelectRecord} />
+        )}
         {(module === "settings" || module === "users" || module === "approvals") && (
           <SettingsPage
             currentUser={currentUser ?? activeUser}

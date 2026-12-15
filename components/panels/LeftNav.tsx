@@ -1,6 +1,6 @@
 "use client";
 import { Activity, LayoutDashboard, Map, Route, BarChart2, ClipboardCheck, Camera, FileText, BookOpen, Download, Settings } from "lucide-react";
-import { canAccessSystemObservability, type UserProfile } from "@/components/helpers";
+import { canAccessDataExport, canAccessSystemObservability, type UserProfile } from "@/components/helpers";
 
 export type NavModule = "dashboard" | "assets" | "highways" | "analytics" | "survey" | "database" | "gallery" | "reports" | "documents" | "export" | "users" | "approvals" | "settings" | "system";
 
@@ -30,6 +30,17 @@ const NAV_GROUPS: NavItem[][] = [
   ],
 ];
 
+function visibleNavGroups(currentUser: UserProfile): NavItem[][] {
+  const allowExport = canAccessDataExport(currentUser);
+  const groups = NAV_GROUPS.map((group) =>
+    allowExport ? group : group.filter((item) => item.id !== "export"),
+  ).filter((group) => group.length > 0);
+  if (canAccessSystemObservability(currentUser)) {
+    groups.push([{ id: "system", icon: <Activity size={18} />, label: "System" }]);
+  }
+  return groups;
+}
+
 function itemIsActive(active: NavModule, id: NavModule) {
   if (id === "settings") return active === "settings" || active === "users" || active === "approvals";
   if (id === "survey") return active === "survey" || active === "database";
@@ -37,9 +48,7 @@ function itemIsActive(active: NavModule, id: NavModule) {
 }
 
 export default function LeftNav({ active, onSelect, currentUser }: LeftNavProps) {
-  const navGroups: NavItem[][] = canAccessSystemObservability(currentUser)
-    ? [...NAV_GROUPS, [{ id: "system", icon: <Activity size={18} />, label: "System" }]]
-    : NAV_GROUPS;
+  const navGroups = visibleNavGroups(currentUser);
 
   return (
     <nav className="nav-rail" aria-label="Main">

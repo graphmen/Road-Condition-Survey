@@ -10,6 +10,8 @@ import {
   getSadcValue,
   getStatusColor,
   normalizePhotos,
+  isBrowserPhotoSrc,
+  photosNeedSigning,
 } from "@/components/helpers";
 import { OVERLAY_GROUPS } from "@/lib/mapLayers";
 import { authFetch } from "@/lib/authClient";
@@ -26,7 +28,7 @@ function GalleryCard({
   onSelectRecord: (r: any) => void;
   onOpenLightbox: (record: any, photos: string[]) => void;
 }) {
-  const [photos, setPhotos] = useState<string[]>(() => normalizePhotos(record));
+  const [photos, setPhotos] = useState<string[]>(() => normalizePhotos(record).filter(isBrowserPhotoSrc));
   const [loading, setLoading] = useState(false);
   const cardRef = useRef<HTMLDivElement>(null);
   const [inView, setInView] = useState(false);
@@ -43,14 +45,16 @@ function GalleryCard({
   }, []);
 
   useEffect(() => {
-    const initial = normalizePhotos(record);
+    const embedded = normalizePhotos(record);
+    const initial = embedded.filter(isBrowserPhotoSrc);
     setPhotos(initial);
     if (!inView) return;
-    if (initial.length > 0) return;
+    if (initial.length > 0 && !photosNeedSigning(embedded)) return;
 
     const id = record.id || record._id || record.survey_id;
     if (!id) return;
 
+    let alive = true;
     setLoading(true);
     authFetch(`/api/roads?photoFor=${encodeURIComponent(id)}`)
       .then((res) => {
@@ -58,13 +62,19 @@ function GalleryCard({
         return res.json();
       })
       .then((data) => {
+        if (!alive) return;
         const remote = Array.isArray(data.photos) && data.photos.length > 0
           ? data.photos
           : (data.photo ? [data.photo] : []);
-        if (remote.length > 0) setPhotos(remote);
+        if (remote.length > 0) setPhotos(remote.filter(isBrowserPhotoSrc));
       })
       .catch(() => {})
-      .finally(() => setLoading(false));
+      .finally(() => {
+        if (alive) setLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
   }, [record, inView]);
 
   const cat = getAssetType(record);

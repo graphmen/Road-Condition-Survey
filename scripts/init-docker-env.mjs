@@ -69,6 +69,12 @@ PROMETHEUS_URL=http://prometheus:9090
 LOKI_URL=http://loki:3100
 GRAFANA_ADMIN_USER=admin
 GRAFANA_ADMIN_PASSWORD=${grafanaPassword}
+# Collect backup worker. Set COLLECT_PASSWORD before starting the stack.
+COLLECT_URL=http://41.174.184.62:8206
+COLLECT_USERNAME=motid
+COLLECT_PASSWORD=
+COLLECT_PROJECT_ID=551bc697-86a8-46e6-a31e-b7a64385d09f
+COLLECT_BACKUP_INTERVAL_SEC=30
 `;
 
 fs.writeFileSync(target, contents, { encoding: "utf8" });

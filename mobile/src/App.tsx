@@ -532,7 +532,7 @@ export default function App() {
   
   // Custom draft & GPS States
   const [queueSubTab, setQueueSubTab] = useState<"drafts" | "queued">("drafts");
-  const [gpsAccuracyLimit, setGpsAccuracyLimit] = useState<number>(3.0);
+  const [gpsAccuracyLimit, setGpsAccuracyLimit] = useState<number>(10.0);
   const warmUpWatchIdRef = React.useRef<string | null>(null);
   const autoSaveDebounceRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -6021,7 +6021,7 @@ export default function App() {
                   />
                 </div>
                 <span style={{ fontSize: "9px", color: "var(--text-muted)", marginTop: "2px" }}>
-                  GPS accuracy threshold for locking road points (Default: 3.0m). Relaxing this to 5m or 10m allows data capture in poor conditions, and snapping handles precision!
+                  GPS accuracy threshold for locking road points (Default: 10m). Relaxing this further allows data capture in poor conditions, and snapping handles precision!
                 </span>
               </div>
             </div>

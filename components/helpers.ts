@@ -1,8 +1,13 @@
 /** Shared survey status / option helpers — keep in sync with mobile SelectWithOther values. */
 
-import { isValidPhotoSrc, normalizePhotos } from "../lib/surveyRow.ts";
+import {
+  isBrowserPhotoSrc,
+  isValidPhotoSrc,
+  normalizePhotos,
+  photosNeedSigning,
+} from "../lib/surveyRow.ts";
 
-export { isValidPhotoSrc, normalizePhotos };
+export { isBrowserPhotoSrc, isValidPhotoSrc, normalizePhotos, photosNeedSigning };
 
 export type UserRole =
   | "master_admin"
@@ -85,6 +90,11 @@ export function isSuperAdmin(user: UserProfile | null | undefined): boolean {
 
 /** Platform / observability / system internals — developer role only. */
 export function canAccessSystemObservability(user: UserProfile | null | undefined): boolean {
+  return !!user?.is_active && user.role === "developer";
+}
+
+/** Bulk survey extracts — developer role only. */
+export function canAccessDataExport(user: UserProfile | null | undefined): boolean {
   return !!user?.is_active && user.role === "developer";
 }
 

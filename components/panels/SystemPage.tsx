@@ -76,6 +76,7 @@ type ObsOverview = {
   checked_at: string;
   situation: { level: OverallStatus; flags: string[]; summary: string };
   platform_services: ServiceHealth[];
+  production_services: ServiceHealth[];
   kpis: {
     services_up: number;
     services_total: number;
@@ -652,6 +653,40 @@ export default function SystemPage({ onClose, lastSynced, onToast }: SystemPageP
             );
           })}
         </div>
+
+        {/* Production services — external URLs collectors & phones reach through the internet */}
+        {overview && overview.production_services && overview.production_services.length > 0 && (
+          <>
+            <SectionTitle>Production Services</SectionTitle>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 8, marginBottom: 14 }}>
+              {overview.production_services.map((service) => {
+                const color = STATUS_COLORS[service.status] || STATUS_COLORS.unknown;
+                return (
+                  <article
+                    key={service.id}
+                    style={{
+                      border: `1px solid ${color}`,
+                      borderRadius: 8,
+                      padding: "10px 12px",
+                      background: service.status === "down" ? "rgba(220,38,38,0.06)" : "#fff",
+                    }}
+                  >
+                    <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "center" }}>
+                      <span style={{ fontSize: 12, fontWeight: 800, color: "var(--text-primary)" }}>{service.label}</span>
+                      <span style={{ fontSize: 10, fontWeight: 800, color, textTransform: "uppercase" }}>{service.status}</span>
+                    </div>
+                    <div style={{ marginTop: 4, fontSize: 10, color: "var(--text-muted)" }}>
+                      {service.latency_ms != null ? `${service.latency_ms} ms` : service.detail || "—"}
+                    </div>
+                    <div style={{ marginTop: 6, fontSize: 9.5, color: "var(--text-muted)", fontStyle: "italic", wordBreak: "break-all" }}>
+                      {service.id === "production-data-api" ? "motid-data.zingsa.dev" : "motid.zingsa.dev"}
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </>
+        )}
 
         <SectionTitle>Trends</SectionTitle>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: 10, marginBottom: 14 }}>

@@ -153,9 +153,8 @@ services:
       SUPABASE_SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY}
       SUPABASE_ANON_KEY: ${ANON_KEY}
       AUTH_SECRET: ${AUTH_SECRET:-zim-roads-dev-secret-change-in-production}
-      # Local collectors must hit the host-mapped gateway, not the VPS URL in .env.docker.
-      # Do not set SUPABASE_API_PORT here — that would override env_file (54321 on this machine).
-      SUPABASE_PUBLIC_URL: http://127.0.0.1:${SUPABASE_API_PORT:-54321}
+      # Phones need the public data gateway from .env.docker (e.g. https://motid-data.zingsa.dev).
+      # Do not override with 127.0.0.1 — that only works on this PC, not on collectors.
       # Dashboard SPA origins (local + Cloudflare tunnel). Not motid-data/maps (gateways).
       CORS_ORIGINS: ${CORS_ORIGINS:-http://127.0.0.1:3101,http://localhost:3101,https://motid.zingsa.dev}
     ports:
@@ -239,6 +238,41 @@ services:
     command: ["node", "/ensure-photo-bucket.mjs"]
     restart: "no"
 
+  collect-backup:
+    build:
+      context: .
+      dockerfile: docker/collect-backup/Dockerfile
+    restart: unless-stopped
+    env_file: .env.docker
+    environment:
+      MOTID_DATA_URL: http://supabase-api:8000
+      MOTID_SERVICE_KEY: ${SERVICE_ROLE_KEY}
+      COLLECT_URL: ${COLLECT_URL:-http://41.174.184.62:8206}
+      COLLECT_USERNAME: ${COLLECT_USERNAME:-motid}
+      COLLECT_PASSWORD: ${COLLECT_PASSWORD}
+      COLLECT_PROJECT_ID: ${COLLECT_PROJECT_ID:-551bc697-86a8-46e6-a31e-b7a64385d09f}
+      COLLECT_BACKUP_INTERVAL_SEC: ${COLLECT_BACKUP_INTERVAL_SEC:-30}
+      COLLECT_BACKUP_STATE_PATH: /data/state.json
+    volumes:
+      - collect_backup_state:/data
+    depends_on:
+      supabase-api:
+        condition: service_healthy
+      storage:
+        condition: service_started
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import os,time; p='/data/heartbeat'; raise SystemExit(0 if os.path.exists(p) and time.time()-os.path.getmtime(p) < 180 else 1)",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 90s
+
   caddy:
     profiles: ["vps"]
     image: caddy:2
@@ -264,3 +298,4 @@ volumes:
   storage_data:
   caddy_data:
   caddy_config:
+  collect_backup_state:

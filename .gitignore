@@ -20,6 +20,7 @@ yarn-error.log*
 
 # Local Env Files
 .env
+.env.collect-backup
 .env.docker
 .env.local
 .env.development.local
@@ -45,6 +46,7 @@ backend/.env
 backend/venv/
 backend/.venv/
 backend/__pycache__/
+backend/collect_backup/state/
 
 # Capacitor Android build output
 mobile/dist/

@@ -118,7 +118,7 @@ On the VPS, apply `backend/migrations/add_app_users.sql` first, then run the sam
 
 Vercel hosts the Next.js dashboard, `/api/roads`, and the collector download. The VPS hosts the database and the map server. Phones keep using the Vercel URL. The dashboard calls the VPS over HTTPS.
 
-The VPS Compose profile starts Postgres/PostGIS, PostgREST, the Supabase nginx API, Studio, GeoServer, the one-shot layer publisher, and Caddy. The Next.js `web` service and the FastAPI `api` service stay in the file for a local stack. They are not part of the VPS profile.
+The VPS Compose profile starts Postgres/PostGIS, PostgREST, the Supabase nginx API, Studio, GeoServer, the one-shot layer publisher, Caddy, and the Collect backup worker. The Next.js `web` service and the FastAPI `api` service stay in the file for a local stack. They are not part of the VPS profile. The backup worker reads surveys from the internal Supabase API and copies new rows and photos to Collect.
 
 | Public HTTPS | What it serves |
 |---|---|
@@ -135,6 +135,10 @@ Create `.env.docker` on the server with `node scripts/init-docker-env.mjs` if it
 DATA_HOST=data.your-domain
 MAPS_HOST=maps.your-domain
 GEOSERVER_CORS_ORIGINS=https://your-app.vercel.app
+COLLECT_URL=http://41.174.184.62:8206
+COLLECT_USERNAME=motid
+COLLECT_PASSWORD=the-motid-collect-password
+COLLECT_PROJECT_ID=551bc697-86a8-46e6-a31e-b7a64385d09f
 ```
 
 `DATA_HOST` and `MAPS_HOST` are hostnames only. Point both DNS records at the VPS. `GEOSERVER_CORS_ORIGINS` is the browser origin of the Vercel site. Add a custom domain as a comma-separated second origin if you use one. Do not set this to `*`.

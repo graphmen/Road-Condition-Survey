@@ -342,7 +342,6 @@ export default function UserProfileView({
             </Chip>
             {user.must_change_password && <Chip bg="rgba(217,119,6,0.1)" color="#d97706">Password change required</Chip>}
             {user.is_super_admin && <Chip bg="rgba(220,38,38,0.1)" color="#dc2626">Super admin</Chip>}
-            {user.is_training_account && <Chip bg="var(--bg-app)" color="var(--text-secondary)" border="1px solid var(--border)">Training</Chip>}
           </div>
         </div>
         <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
@@ -588,7 +587,7 @@ export default function UserProfileView({
           <section style={cardStyle} aria-labelledby="user-account-card">
             <h3 id="user-account-card" style={cardTitle}>Account</h3>
             <div style={{ display: "flex", flexDirection: "column", gap: 10, marginTop: 12 }}>
-              <Field label="Account type">{user.is_training_account ? "Training login" : user.is_super_admin ? "Super admin" : "Staff"}</Field>
+              <Field label="Account type">{user.is_super_admin ? "Super admin" : "Staff"}</Field>
               <Field label="Password">{user.must_change_password ? "Temporary — change at next sign-in" : "Set by user"}</Field>
               <Field label="Provisioned by">{provisionedBy || "—"}</Field>
               <Field label="Account ID">{user.id}</Field>

@@ -69,9 +69,6 @@ function canSeeSection(user: UserProfile, section: SettingsSection): boolean {
 }
 
 function scopeLine(user: UserProfile): string {
-  if (user.is_training_account) {
-    return "Training login — this session can see all live survey records on the server.";
-  }
   if (hasNationalSurveyScope(user)) {
     return user.role === "developer"
       ? "National scope — all provinces, users, approvals, and system internals."
@@ -90,7 +87,6 @@ function scopeLine(user: UserProfile): string {
 }
 
 function scopeValue(user: UserProfile): string {
-  if (user.is_training_account) return "All records";
   if (hasNationalSurveyScope(user)) return "National";
   if (user.role === "provincial_coordinator") return user.province?.trim() || "Not set";
   if (user.role === "district_coordinator" || user.role === "data_collector") return user.district?.trim() || "Not set";
@@ -387,11 +383,6 @@ export default function SettingsPage({
                   <CardValue>{currentUser.district?.trim() || "—"}</CardValue>
                 </SettingCard>
                 <SettingCard title="Survey access" description={scopeLine(currentUser)} />
-                {currentUser.is_training_account && (
-                  <SettingCard title="Account type" description="A shared login for training sessions">
-                    <StatusChip tone="neutral">Training</StatusChip>
-                  </SettingCard>
-                )}
                 {currentUser.is_super_admin && (
                   <SettingCard title="Controller" description="This account has full control of the dashboard">
                     <StatusChip tone="success">Super admin</StatusChip>
@@ -404,7 +395,7 @@ export default function SettingsPage({
           {activeSection.id === "security" && (
             <div className="settings-card-list">
               {currentUser.is_training_account ? (
-                <SettingCard title="Password" description="The training login does not change its password from this page.">
+                <SettingCard title="Password" description="Password changes are not available for this account from this page.">
                   <StatusChip tone="neutral">Locked</StatusChip>
                 </SettingCard>
               ) : (

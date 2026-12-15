@@ -105,6 +105,55 @@ export async function checkFastApi(): Promise<ServiceHealth | null> {
   );
 }
 
+/** Check that a remote host is reachable — any HTTP response counts as "up". */
+export async function checkReachable(
+  id: string,
+  label: string,
+  probe: ServiceProbe
+): Promise<ServiceHealth> {
+  const startedAt = Date.now();
+  try {
+    await probe(AbortSignal.timeout(CHECK_TIMEOUT_MS));
+    return { id, label, status: "up", latency_ms: Date.now() - startedAt };
+  } catch {
+    return {
+      id,
+      label,
+      status: "down",
+      detail: "Unavailable or timed out",
+      latency_ms: Date.now() - startedAt,
+    };
+  }
+}
+
+/** Production Supabase Data API (motid-data.zingsa.dev) — phones upload to this. */
+export async function checkProductionDataApi(): Promise<ServiceHealth> {
+  const baseUrl = (serverEnv("PRODUCTION_DATA_URL") || "https://motid-data.zingsa.dev").replace(
+    /\/+$/,
+    ""
+  );
+  return checkService("production-data-api", "Production Data API", async (signal) => {
+    const status = await fetch(`${baseUrl}/storage/v1/status`, {
+      cache: "no-store",
+      signal,
+    });
+    if (status.status !== 404 && status.status !== 405) return status;
+    return fetch(`${baseUrl}/health`, { cache: "no-store", signal });
+  });
+}
+
+/** Production dashboard (motid.zingsa.dev) — collectors log in here. */
+export async function checkProductionDashboard(): Promise<ServiceHealth> {
+  const baseUrl = (serverEnv("PRODUCTION_DASHBOARD_URL") || "https://motid.zingsa.dev").replace(
+    /\/+$/,
+    ""
+  );
+  return checkReachable("production-dashboard", "Production Dashboard", async (signal) => {
+    // GET on a POST-only endpoint returns 405 when the server is up — still reachable.
+    return fetch(`${baseUrl}/api/auth/login`, { method: "GET", cache: "no-store", signal });
+  });
+}
+
 export function overallFromServices(services: ServiceHealth[]): OverallStatus {
   if (!services.length) return "unknown";
   const statuses = services.map((s) => s.status);
@@ -118,6 +167,7 @@ export async function runAllHealthChecks(): Promise<{
   checked_at: string;
   overall: OverallStatus;
   services: ServiceHealth[];
+  production_services: ServiceHealth[];
 }> {
   const services = await Promise.all([
     checkDatabase(),
@@ -127,9 +177,16 @@ export async function runAllHealthChecks(): Promise<{
   ]);
   const fastapi = await checkFastApi();
   if (fastapi) services.push(fastapi);
+
+  const production_services = await Promise.all([
+    checkProductionDataApi(),
+    checkProductionDashboard(),
+  ]);
+
   return {
     checked_at: new Date().toISOString(),
     overall: overallFromServices(services),
     services,
+    production_services,
   };
 }

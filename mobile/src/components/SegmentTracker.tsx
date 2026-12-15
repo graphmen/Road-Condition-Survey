@@ -215,7 +215,7 @@ export function SegmentTracker({
   onSegmentComplete,
   onReset,
   existingGeometry,
-  accuracyThreshold = 3.0,
+  accuracyThreshold = 10.0,
   onSegmentPaused,
   onCollectPointAlongRoute,
   autoResume = false,

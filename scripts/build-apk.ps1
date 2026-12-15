@@ -4,10 +4,10 @@
 #   powershell -ExecutionPolicy Bypass -File scripts/build-apk.ps1
 
 param(
-  [string]$Version = "1.10.3",
-  [int]$VersionCode = 24,
-  [string]$Changelog = "Faster, more reliable sync: smaller upload payloads, direct server write with retry, continues uploading remaining surveys if one fails.",
-  [string]$ServerUrl = "https://road-condition-survey.vercel.app"
+  [string]$Version = "1.10.7",
+  [int]$VersionCode = 28,
+  [string]$Changelog = "GPS accuracy default relaxed to 10m for easier field capture in poor signal conditions.",
+  [string]$ServerUrl = "https://motid.zingsa.dev"
 )
 
 $ErrorActionPreference = "Stop"

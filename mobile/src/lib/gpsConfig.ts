@@ -4,7 +4,7 @@ export const HIGH_PRECISION_BG_OPTIONS = {
   distanceFilter: 0,
 };
 
-export const GPS_ACCURACY_TARGET_M = 3.0;
+export const GPS_ACCURACY_TARGET_M = 10.0;
 
 /** Capacitor / browser getCurrentPosition options for high precision. */
 export const HIGH_PRECISION_WATCH_OPTIONS = {

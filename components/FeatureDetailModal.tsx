@@ -10,6 +10,8 @@ import {
   getSadcValue,
   normalizePhotos,
   mergePhotoLists,
+  isBrowserPhotoSrc,
+  photosNeedSigning,
 } from "@/components/helpers";
 import { authFetch } from "@/lib/authClient";
 
@@ -122,7 +124,8 @@ export default function FeatureDetailModal({ record, onClose }: FeatureDetailMod
   const [loadingPhotos, setLoadingPhotos] = useState(false);
   const status = getRecordStatus(record);
   const photos = useMemo(
-    () => mergePhotoLists(normalizePhotos(record), fetchedPhotos),
+    () =>
+      mergePhotoLists(normalizePhotos(record), fetchedPhotos).filter(isBrowserPhotoSrc),
     [record, fetchedPhotos]
   );
 
@@ -136,13 +139,15 @@ export default function FeatureDetailModal({ record, onClose }: FeatureDetailMod
 
   useEffect(() => {
     setFetchedPhotos([]);
+    setLoadingPhotos(false);
     const id = record?.id || record?._id || record?.survey_id;
     if (!id) return;
     const embedded = normalizePhotos(record);
-    if (embedded.length > 0) {
+    if (embedded.length > 0 && !photosNeedSigning(embedded)) {
       setFetchedPhotos(embedded);
       return;
     }
+    let alive = true;
     setLoadingPhotos(true);
     authFetch(`/api/roads?photoFor=${encodeURIComponent(id)}`)
       .then((res) => {
@@ -150,13 +155,19 @@ export default function FeatureDetailModal({ record, onClose }: FeatureDetailMod
         return res.json();
       })
       .then((data) => {
+        if (!alive) return;
         const remote = Array.isArray(data.photos) && data.photos.length > 0
           ? data.photos
           : (data.photo ? [data.photo] : []);
         if (remote.length > 0) setFetchedPhotos(remote);
       })
       .catch(() => {})
-      .finally(() => setLoadingPhotos(false));
+      .finally(() => {
+        if (alive) setLoadingPhotos(false);
+      });
+    return () => {
+      alive = false;
+    };
   }, [record]);
 
   const extraRows = Object.entries(record || {})

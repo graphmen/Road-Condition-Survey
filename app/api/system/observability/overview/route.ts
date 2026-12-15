@@ -69,6 +69,7 @@ export async function GET(request: Request) {
               : "Service status is incomplete.",
     },
     platform_services: health.services,
+    production_services: health.production_services,
     overall: health.overall,
     kpis: {
       services_up: servicesUp,

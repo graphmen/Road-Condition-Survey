@@ -2,18 +2,12 @@
     "available":  true,
     "minAndroid":  "7.0 (API 24)",
     "fileName":  "motid-road-survey.apk",
-    "releasedAt":  "2026-09-11T11:17:03.6863746Z",
-    "trainingLogin":  {
-                          "email":  "training@transport.gov.zw",
-                          "note":  "Shared training account for Level 2 venues. No password change required.",
-                          "password":  "Training@ZimRoads2026!",
-                          "role":  "Provincial Coordinator (web + mobile)"
-                      },
+    "releasedAt":  "2026-12-14T07:01:45.5508806Z",
     "packageId":  "zw.gov.motid.roadsurvey",
-    "sizeBytes":  7030463,
-    "versionCode":  24,
-    "dashboardUrl":  "https://road-condition-survey.vercel.app",
-    "versionName":  "1.10.3",
-    "changelog":  "Faster, more reliable sync: smaller upload payloads, direct server write with retry, continues uploading remaining surveys if one fails.",
+    "sizeBytes":  10027091,
+    "versionCode":  28,
+    "dashboardUrl":  "https://motid.zingsa.dev",
+    "versionName":  "1.10.7",
+    "changelog":  "GPS accuracy default relaxed to 10m for easier field capture in poor signal conditions.",
     "appName":  "MOTID Road Survey"
 }

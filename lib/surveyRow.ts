@@ -26,6 +26,18 @@ export function isValidPhotoSrc(value: string): boolean {
   return false;
 }
 
+/** Browser <img> can use these directly. Storage paths need ?photoFor= signing first. */
+export function isBrowserPhotoSrc(value: string): boolean {
+  const s = value.trim();
+  if (!s || isStoragePhotoPath(s)) return false;
+  return isValidPhotoSrc(s);
+}
+
+/** True when the list still has storage object paths that are not usable as img src. */
+export function photosNeedSigning(photos: string[]): boolean {
+  return photos.some((item) => isStoragePhotoPath(item));
+}
+
 function isPhotoFieldKey(key: string): boolean {
   if (NON_PHOTO_FIELD_KEYS.has(key)) return false;
   if (/sadc|compliant/i.test(key)) return false;

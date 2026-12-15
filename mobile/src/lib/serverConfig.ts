@@ -6,7 +6,7 @@ const viteEnv =
 /** Production dashboard URL baked into the APK (Settings → Server URL to change). */
 export const DEFAULT_SERVER_URL =
   viteEnv.VITE_DEFAULT_SERVER_URL ||
-  "https://road-condition-survey.vercel.app";
+  "https://motid.zingsa.dev";
 
 /**
  * Optional FastAPI Auth base (login / me / db-token).
