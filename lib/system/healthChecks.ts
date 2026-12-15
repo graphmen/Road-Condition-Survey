@@ -68,13 +68,22 @@ export async function checkDatabase(): Promise<ServiceHealth> {
   );
 }
 
+function runningInCompose(): boolean {
+  const supabase = serverEnv("SUPABASE_URL");
+  return supabase.includes("supabase-api") || Boolean(serverEnv("GEOSERVER_URL"));
+}
+
 export async function checkGeoServer(): Promise<ServiceHealth> {
   const publicUrl = serverEnv("NEXT_PUBLIC_GEOSERVER_URL");
   const internalUrl = serverEnv("GEOSERVER_URL");
-  const fallbackUrl = serverEnv("AUTH_API_URL")
+  const fallbackUrl = runningInCompose()
     ? "http://geoserver:8080/geoserver"
     : "http://127.0.0.1:8080/geoserver";
-  const baseUrl = (internalUrl || publicUrl || fallbackUrl).replace(/\/+$/, "");
+  // Prefer internal GeoServer for server-side probes so the browser public URL is not required here.
+  const baseUrl = (internalUrl || (runningInCompose() ? fallbackUrl : publicUrl) || fallbackUrl).replace(
+    /\/+$/,
+    ""
+  );
   const capabilitiesUrl = `${baseUrl}/wms?service=WMS&request=GetCapabilities`;
   return checkService("geoserver", "GeoServer WMS", (signal) =>
     fetch(capabilitiesUrl, { headers: { Accept: "application/xml" }, cache: "no-store", signal })
@@ -128,10 +137,11 @@ export async function checkReachable(
 
 /** Production Supabase Data API (motid-data.zingsa.dev) — phones upload to this. */
 export async function checkProductionDataApi(): Promise<ServiceHealth> {
-  const baseUrl = (serverEnv("PRODUCTION_DATA_URL") || "https://motid-data.zingsa.dev").replace(
-    /\/+$/,
-    ""
-  );
+  const configured = serverEnv("PRODUCTION_DATA_URL");
+  const baseUrl = (
+    configured ||
+    (runningInCompose() ? "http://supabase-api:8000" : "https://motid-data.zingsa.dev")
+  ).replace(/\/+$/, "");
   return checkService("production-data-api", "Production Data API", async (signal) => {
     const status = await fetch(`${baseUrl}/storage/v1/status`, {
       cache: "no-store",
@@ -144,10 +154,11 @@ export async function checkProductionDataApi(): Promise<ServiceHealth> {
 
 /** Production dashboard (motid.zingsa.dev) — collectors log in here. */
 export async function checkProductionDashboard(): Promise<ServiceHealth> {
-  const baseUrl = (serverEnv("PRODUCTION_DASHBOARD_URL") || "https://motid.zingsa.dev").replace(
-    /\/+$/,
-    ""
-  );
+  const configured = serverEnv("PRODUCTION_DASHBOARD_URL");
+  const baseUrl = (
+    configured ||
+    (runningInCompose() ? "http://127.0.0.1:3000" : "https://motid.zingsa.dev")
+  ).replace(/\/+$/, "");
   return checkReachable("production-dashboard", "Production Dashboard", async (signal) => {
     // GET on a POST-only endpoint returns 405 when the server is up — still reachable.
     return fetch(`${baseUrl}/api/auth/login`, { method: "GET", cache: "no-store", signal });

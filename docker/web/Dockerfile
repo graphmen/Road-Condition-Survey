@@ -8,6 +8,9 @@ WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 ENV NEXT_TELEMETRY_DISABLED=1
+# Baked into the browser bundle — must be the public maps host, not localhost.
+ARG NEXT_PUBLIC_GEOSERVER_URL=https://motid-maps.zingsa.dev/geoserver
+ENV NEXT_PUBLIC_GEOSERVER_URL=$NEXT_PUBLIC_GEOSERVER_URL
 RUN npm run build
 
 FROM node:20-alpine AS runner
