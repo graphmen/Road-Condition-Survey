@@ -1,6 +1,6 @@
 import { serverEnv } from "@/lib/supabaseServer";
 
-const QUERY_TIMEOUT_MS = 8000;
+const QUERY_TIMEOUT_MS = 2500;
 
 export function lokiConfigured(): boolean {
   return Boolean(serverEnv("LOKI_URL").trim());

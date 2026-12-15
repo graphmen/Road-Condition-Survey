@@ -173,6 +173,9 @@ services:
       args:
         NEXT_PUBLIC_GEOSERVER_URL: ${NEXT_PUBLIC_GEOSERVER_URL:-https://motid-maps.zingsa.dev/geoserver}
     restart: unless-stopped
+    # Avoid host Tailscale search domains delaying short Docker DNS names (api, geoserver, …).
+    dns_opt:
+      - ndots:1
     env_file: .env.docker
     environment:
       BACKEND_URL: http://api:8000
@@ -189,6 +192,10 @@ services:
       # From inside Docker, probe loopback/compose DNS — not Cloudflare hairpin.
       PRODUCTION_DATA_URL: ${PRODUCTION_DATA_URL:-http://supabase-api:8000}
       PRODUCTION_DASHBOARD_URL: ${PRODUCTION_DASHBOARD_URL:-http://127.0.0.1:3000}
+      # Do not inherit PROMETHEUS_URL/LOKI_URL from .env.docker unless the observability overlay is up.
+      PROMETHEUS_URL: ${PROMETHEUS_URL:-}
+      LOKI_URL: ${LOKI_URL:-}
+      NODE_OPTIONS: --dns-result-order=ipv4first
     ports:
       - "127.0.0.1:3101:3000"
     depends_on:

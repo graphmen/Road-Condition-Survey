@@ -1,7 +1,8 @@
 import { serverEnv } from "@/lib/supabaseServer";
 
 const METRIC = "road_condition_http_request_duration_seconds";
-const QUERY_TIMEOUT_MS = 8000;
+// Keep short: a hanging prometheus DNS lookup must not starve other observability fetches.
+const QUERY_TIMEOUT_MS = 2500;
 
 export function prometheusConfigured(): boolean {
   return Boolean(serverEnv("PROMETHEUS_URL").trim());
