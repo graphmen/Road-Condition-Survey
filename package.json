@@ -16,6 +16,7 @@
     "check:auth-users": "node scripts/check-auth-users.mjs",
     "check:auth-deletions": "node scripts/check-auth-deletions.mjs",
     "check:system-health": "node scripts/check-system-health.mjs",
+    "check:system-stream": "node scripts/check-system-observability-stream.mjs",
     "check:cohort-provisioning": "node scripts/check-cohort-provisioning.mjs",
     "check:must-change-password": "node scripts/check-must-change-password.mjs",
     "provision:cohort": "node scripts/provision-cohort-users.mjs"

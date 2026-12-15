@@ -13,6 +13,7 @@ import {
   KeyRound,
   Laptop,
   Network,
+  Radio,
   RefreshCw,
   Server,
   Shield,
@@ -33,6 +34,10 @@ import {
   YAxis,
 } from "recharts";
 import { authFetch } from "@/lib/authClient";
+import {
+  subscribeObservabilityLive,
+  type ObservabilityLiveStatus,
+} from "@/lib/system/observabilityLiveClient";
 
 type ServiceStatus = "up" | "down" | "degraded" | "unknown";
 type OverallStatus = "ok" | "warning" | "problem" | "unknown";
@@ -226,6 +231,8 @@ export default function SystemPage({ onClose, lastSynced, onToast }: SystemPageP
   const [clearedBefore, setClearedBefore] = useState<string | null>(() => readOpsClearWatermark());
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [liveStatus, setLiveStatus] = useState<ObservabilityLiveStatus>("connecting");
+  const [liveCheckedAt, setLiveCheckedAt] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -270,6 +277,50 @@ export default function SystemPage({ onClose, lastSynced, onToast }: SystemPageP
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  useEffect(() => {
+    const unsubscribe = subscribeObservabilityLive({
+      hours,
+      source: logSource,
+      composeService: containerFilter === "all" ? undefined : containerFilter,
+      pageSize: 80,
+      errorsOnly: true,
+      onStatus: setLiveStatus,
+      onOverview: (data) => {
+        if (data && typeof data === "object" && (data as ObsOverview).success) {
+          setOverview(data as ObsOverview);
+          setError("");
+        }
+      },
+      onMetrics: (data) => {
+        if (data && typeof data === "object" && (data as ObsMetrics).success) {
+          setMetrics(data as ObsMetrics);
+        }
+      },
+      onFailures: (data) => {
+        if (!data || typeof data !== "object") return;
+        const payload = data as { success?: boolean; results?: FailureRow[]; containers?: string[] };
+        if (!payload.success) return;
+        setFailures(payload.results || []);
+        setContainers(payload.containers || []);
+      },
+      onHeartbeat: (data) => {
+        if (data && typeof data === "object" && "checked_at" in data) {
+          setLiveCheckedAt(String((data as { checked_at: unknown }).checked_at));
+        }
+      },
+      onError: (message) => {
+        if (
+          /too many live streams|session expired|developer access|no longer authorized|not signed in/i.test(
+            message
+          )
+        ) {
+          setError(message);
+        }
+      },
+    });
+    return unsubscribe;
+  }, [hours, logSource, containerFilter]);
 
   useEffect(() => {
     if (!clearedBefore) return;
@@ -416,6 +467,43 @@ export default function SystemPage({ onClose, lastSynced, onToast }: SystemPageP
               <span style={{ background: "var(--bg-active)", color: "var(--green)", fontSize: 10, fontWeight: 700, padding: "2px 7px", borderRadius: 10, border: "1px solid var(--border)" }}>
                 Developer
               </span>
+              <span
+                title={
+                  liveStatus === "live"
+                    ? "Receiving live SSE updates"
+                    : liveStatus === "reconnecting"
+                      ? "Reconnecting live stream"
+                      : liveStatus === "connecting"
+                        ? "Connecting live stream"
+                        : "Live stream off"
+                }
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 4,
+                  background: liveStatus === "live" ? "var(--bg-active)" : "var(--bg-app)",
+                  color:
+                    liveStatus === "live"
+                      ? "var(--green)"
+                      : liveStatus === "reconnecting" || liveStatus === "connecting"
+                        ? "var(--gold)"
+                        : "var(--text-muted)",
+                  fontSize: 10,
+                  fontWeight: 700,
+                  padding: "2px 7px",
+                  borderRadius: 10,
+                  border: "1px solid var(--border)",
+                }}
+              >
+                <Radio size={10} />
+                {liveStatus === "live"
+                  ? "Live"
+                  : liveStatus === "reconnecting"
+                    ? "Reconnecting"
+                    : liveStatus === "connecting"
+                      ? "Connecting"
+                      : "Offline"}
+              </span>
               {overview && (
                 <span style={{ fontSize: 10, fontWeight: 800, color: situationColor, textTransform: "uppercase" }}>
                   {overview.situation.level}
@@ -425,8 +513,11 @@ export default function SystemPage({ onClose, lastSynced, onToast }: SystemPageP
             <div style={{ fontSize: 9.5, color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.6px" }}>
               Roads Department · Zimbabwe
               {lastSynced && <span> · Last synced: {lastSynced.toLocaleTimeString()}</span>}
-              {overview?.checked_at && (
-                <span> · Checked: {new Date(overview.checked_at).toLocaleTimeString()}</span>
+              {(liveCheckedAt || overview?.checked_at) && (
+                <span>
+                  {" "}
+                  · Checked: {new Date(liveCheckedAt || overview!.checked_at).toLocaleTimeString()}
+                </span>
               )}
             </div>
           </div>

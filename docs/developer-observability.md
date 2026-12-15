@@ -28,11 +28,15 @@ All routes require the normal dashboard bearer session and an active `developer`
 | GET | `/api/system/observability/overview?hours=` | Situation, KPIs, platform services, latency snapshot, `unavailable[]` (hours 1–48) |
 | GET | `/api/system/observability/metrics?hours=` | Chart series: audit/deletions per hour, survey categories, Prometheus rate series |
 | GET | `/api/system/observability/failures?hours=&source=audit\|container` | Paginated audit security events or Loki container lines |
+| GET | `/api/system/observability/stream?hours=&source=` | SSE live snapshots (`overview` / `metrics` / `failures` / `heartbeat` every ~10s). Auth via `Authorization: Bearer` (not EventSource). Max 2 concurrent streams per developer |
+
+The System page opens a fetch-based SSE subscription (Live chip) and still supports manual **Refresh** via the REST GETs above. Cloudflare-friendly: no WebSocket upgrade.
 
 Auth responses:
 
 - Missing or invalid session: HTTP `401`
 - Authenticated user without the active `developer` role: HTTP `403`
+- Too many concurrent streams for the same account: HTTP `429`
 
 Checks have a four-second timeout and report dependencies independently. Dependency response bodies, credentials, connection strings, and internal URLs are never included in JSON responses.
 
@@ -63,6 +67,8 @@ FastAPI exposes unauthenticated `GET /metrics` for Prometheus scrape on the priv
 When Prom/Loki are not running, observability endpoints still return HTTP `200` with `configured: false` / `unavailable[]` and the System page keeps working on in-app audit and inventory data.
 
 Smoke: `npm run check:system-health` (expects 403 for non-developer / training). Set `SYSTEM_CHECK_DEVELOPER=1` with a developer login to assert 200.
+
+SSE smoke: `npm run check:system-stream` against the dashboard (`DASHBOARD_URL`, default `http://127.0.0.1:3101`). Same `SYSTEM_CHECK_DEVELOPER=1` gate for a full first-tick assertion.
 
 ## Out of scope
 
